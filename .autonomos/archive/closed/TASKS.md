@@ -50,3 +50,7 @@
 ## Closed 2026-11-17
 
 - [x] **[DEPS-01]** Update main, toolchain (Node/pnpm/CI) and all dependencies incl. majors `Priority: 🟠 High` `Complexity: M` `Completed: 2026-11-17`
+
+## Closed 2026-12-04
+
+- [x] **[MIGR-01]** Complete the `adopt-persona` agent migration for protocol 0.9.0-alpha `Priority: 🟠` `Complexity: S` `Completed: 2026-12-04` — [worklog](../../worklogs/2026-12-04-MIGR-01.md)

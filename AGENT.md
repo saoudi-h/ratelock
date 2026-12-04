@@ -19,7 +19,8 @@ RateLock is a high-performance, extensible rate limiting library for Node.js, Bu
 - **Definition of done (per CONTRIBUTING.md):** `pnpm build && pnpm lint && pnpm typecheck && pnpm test` all pass.
 - **Cross-runtime policy:** a test passing on Node but failing on Bun is a real bug, not a flake.
 - **Integration tests** (Redis/Postgres via Docker/testcontainers) run Node-only; Bun CI runs mock suites only.
-- **Language:** English everywhere (code, docs, artifacts).
+- **Language:** English in code and protocol artifacts.
+- **Project voice:** read `PERSONA.md` before drafting or revising prose for people: docs, README files, issues, replies, and pull request descriptions.
 
 ## 🏗 Stack & Architecture
 

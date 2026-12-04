@@ -183,8 +183,8 @@ importers:
         version: 3.0.3
     devDependencies:
       '@autonomos/cli':
-        specifier: ^0.8.5
-        version: 0.8.5(@types/node@26.6.6)
+        specifier: ^0.9.0
+        version: 0.9.0(@types/node@26.6.6)
       '@commitlint/cli':
         specifier: ^21.2.4
         version: 21.2.4(conventional-commits-parser@7.1.4)(typescript@7.0.2)
@@ -948,12 +948,12 @@ packages:
   '@antfu/install-pkg@2.1.0':
     resolution: {integrity: sha512-sdg9NxU3zR4Mnawfbc/x6GB5Wf17WYud5qOuEuxXjaKpYpMkISSJEjItGebXJ2bQ4DIcly4NYH23mtkGJjvKUw==}
 
-  '@autonomos/cli@0.8.5':
-    resolution: {integrity: sha512-4UeATGzozNdpQP2SfekKONDymT6qBmVT0AVPHWyJBgOcM78a22IPyh5bYFak41mH9ykmuK5pzIcrMq1CyWV6FA==}
+  '@autonomos/cli@0.9.0':
+    resolution: {integrity: sha512-FDEGYhgbsoUh1fxac2U6wH5vdnaBeZPCsxn8ygsXjob5Rm+9hZweMVgLsTywkF6WmSeHNWF5nD3tHdiRoAXysw==}
     hasBin: true
 
-  '@autonomos/core@0.8.5':
-    resolution: {integrity: sha512-A5MYwLB9qJeGMp/GHm2IGlstEwmeK8Bw2nOwZEzAEbzxzS8XNHI7dFe6x9Wg7FeNb4yYjNVcxEJ9QhRHVOHoKA==}
+  '@autonomos/core@0.9.0':
+    resolution: {integrity: sha512-rLQJe1jUh7VvcTx4g1rXQHFYYysF53kQHDmh80J+9MKSH0+1dZPctQpj++D/8OzdtQXRjal/MRuXC6qISeXLgg==}
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -7776,16 +7776,16 @@ snapshots:
       package-manager-detector: 1.9.0
       tinyexec: 1.3.1
 
-  '@autonomos/cli@0.8.5(@types/node@26.6.6)':
+  '@autonomos/cli@0.9.0(@types/node@26.6.6)':
     dependencies:
-      '@autonomos/core': 0.8.5
+      '@autonomos/core': 0.9.0
       '@inquirer/prompts': 7.10.1(@types/node@26.6.6)
       commander: 14.0.3
       picocolors: 1.1.1
     transitivePeerDependencies:
       - '@types/node'
 
-  '@autonomos/core@0.8.5':
+  '@autonomos/core@0.9.0':
     dependencies:
       js-yaml: 4.1.0
       zod: 3.24.1
