@@ -54,3 +54,7 @@
 ## Closed 2026-12-04
 
 - [x] **[MIGR-01]** Complete the `adopt-persona` agent migration for protocol 0.9.0-alpha `Priority: 🟠` `Complexity: S` `Completed: 2026-12-04` — [worklog](../../worklogs/2026-12-04-MIGR-01.md)
+
+## Closed 2026-12-06
+
+- [x] **[DOC-03]** Recover from stale lazy-chunk errors on docs and enable Umami + optional Rustrak error reporting `Priority: 🟠` `Complexity: S` `Completed: 2026-12-06` *See: .autonomos/worklogs/2026-12-06-DOC-03.md*

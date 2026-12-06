@@ -11,7 +11,7 @@ import { Button } from '~/components/ui/button'
 import { Toaster } from '~/components/ui/sonner'
 import { TooltipProvider } from '~/components/ui/tooltip'
 import { site } from '~/utils/site'
-import { umamiEnabled, umamiId, umamiUrl } from '~/utils/umami'
+import { umamiEnabled, umamiId, umamiRelease, umamiUrl } from '~/utils/umami'
 
 import appCss from '~/styles/app.css?url'
 
@@ -133,6 +133,8 @@ function RootDocument({ children }: { children: ReactNode }) {
                             data-website-id={umamiId}
                             data-host-url={umamiUrl}
                             data-performance="true"
+                            data-errors="true"
+                            {...(umamiRelease ? { 'data-release': umamiRelease } : {})}
                         />
                         {/* The session replay recorder is 45 KiB and not needed for the
                             first render: it loads once the page is idle. */}

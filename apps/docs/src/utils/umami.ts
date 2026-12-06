@@ -12,11 +12,14 @@
 interface ViteEnv {
     VITE_UMAMI_ID?: string
     VITE_UMAMI_URL?: string
+    VITE_APP_RELEASE?: string
+    VITE_VERCEL_GIT_COMMIT_SHA?: string
 }
 
 const viteEnv = (import.meta as { env?: ViteEnv }).env
 
 export const umamiId = viteEnv?.VITE_UMAMI_ID ?? ''
 export const umamiUrl = viteEnv?.VITE_UMAMI_URL ?? ''
+export const umamiRelease = viteEnv?.VITE_APP_RELEASE ?? viteEnv?.VITE_VERCEL_GIT_COMMIT_SHA ?? ''
 
 export const umamiEnabled = Boolean(umamiId && umamiUrl)
