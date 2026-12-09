@@ -1,0 +1,1 @@
+- [ ] **[BUN-03]** Postgres under Bun via `Bun.SQL`. PARKED: maintainer avoids unified multi-DB APIs (scope + perf stance); revisit only if BENCH-01-style evidence shows native client wins and scope decision is explicit `Priority: ⚪` `Complexity: M`

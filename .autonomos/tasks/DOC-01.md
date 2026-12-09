@@ -1,0 +1,1 @@
+- [ ] **[DOC-01]** Package health badges on README (coverage, bundle size) `Priority: ⚪` `Complexity: S`

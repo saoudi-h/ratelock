@@ -1,4 +1,4 @@
-# AUTONOMOS PROTOCOL (v0.9.0-alpha)
+# AUTONOMOS PROTOCOL (v0.10.1-alpha)
 
 > This file defines the project's AI workflow contract. The workflows execute it. Do not duplicate workflow steps here.
 
@@ -24,8 +24,10 @@
 | File            | Location                   | Role                                                                  |
 | --------------- | -------------------------- | --------------------------------------------------------------------- |
 | `AGENT.md`      | Root + any subdirectory    | Durable guidance for its directory scope                              |
-| `TASKS.md`      | `.autonomos/TASKS.md`      | Open tasks and optional Current direction                             |
-| `ISSUES.md`     | `.autonomos/ISSUES.md`     | Optional intake: open and accepted issues only                        |
+| `TASKS.md`      | `.autonomos/TASKS.md`      | Legacy view of open tasks; current work lives in `tasks/<ID>.md`     |
+| `ISSUES.md`     | `.autonomos/ISSUES.md`     | Legacy view of open issues; current work lives in `issues/<ID>.md`   |
+| `tasks/`       | `.autonomos/tasks/`       | One file per open task (artifact format 5)                            |
+| `issues/`      | `.autonomos/issues/`      | One file per open issue (artifact format 5)                           |
 | `worklogs/`     | `.autonomos/worklogs/`     | Historical session evidence, not current guidance                     |
 | `archive/`      | `.autonomos/archive/`      | History (`closed/` registries, batches), searched only when justified |
 | `specs/`        | `.autonomos/specs/`        | Optional project-owned normative target state                         |
@@ -120,7 +122,7 @@ Only user/project governance accepts a specification or decision as normative. A
 ## Current Context and Archival Lifecycle
 
 - Current context must support ordinary work without archives, and its size follows open work, not project age. Keep applicable guidance, accepted requirements/decisions, unresolved work, dependencies and necessary next actions discoverable. Acceptance is independent of implementation; dated temporary directives remain active until lifted or their stated end condition is met.
-- `TASKS.md` holds `[ ]`, `[/]` and `[!]` tasks; `ISSUES.md` holds open and accepted issues. When work closes, move its record in the same session to the append-only `.autonomos/archive/closed/TASKS.md` or `ISSUES.md` (`autonomos close <ID>`, or by hand). Unfinished work may be closed only as abandoned, with its reason. A completed child does not satisfy unmet parent acceptance criteria; a parent with open children stays current.
+- Open work lives in `.autonomos/tasks/<ID>.md` and `.autonomos/issues/<ID>.md` (artifact format 5). Allocate an ID with `autonomos new-id <PREFIX>`; its random suffix needs no coordination between branches. `TASKS.md` and `ISSUES.md` are legacy views: read `autonomos tasks` and `autonomos issues` for a bounded current view instead of opening the whole registry. When work closes, move its record in the same session to one file under `.autonomos/archive/closed/tasks/` or `issues/` named `<YYYY-MM-DD>-<ID>.md` (`autonomos close <ID>`, or by hand). The old registries stay readable for records not yet migrated; rerun `autonomos migrate` to absorb late entries. Unfinished work may be closed only as abandoned, with its reason. A completed child does not satisfy unmet parent acceptance criteria; a parent with open children stays current.
 - Record new task completion dates as `Completed: YYYY-MM-DD`; do not infer missing old dates. Age, a checkbox, absent code or a newer statement alone is not proof of obsolescence.
 - Before moving history, consolidate still-needed knowledge in its existing narrowest home. Optional `Current direction` in `TASKS.md` explains present aims, recent consequential outcomes and next work; rewrite it rather than append chronology. Keep progress out of `AGENT.md`.
 - Other history may form named batches under `.autonomos/archive/<batch>/` via `/reconcile`; create `archive/README.md` and batch directories on first use only. The index maps topics to records; it is not a second journal.

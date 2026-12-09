@@ -1,0 +1,1 @@
+- [ ] **[INT-06]** Web-standard helper `@ratelock/web` — PARKED: market leader pattern shows 3-line manual setup is norm; wake on user demand `Priority: ⚪` `Complexity: M` — [rationale](../worklogs/2026-11-09-META-01.md)

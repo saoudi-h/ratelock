@@ -8,8 +8,8 @@ allowBuilds:
   sharp: set this to true or false
 
 minimumReleaseAgeExclude:
-  - '@autonomos/cli@0.9.0'
-  - '@autonomos/core@0.9.0'
+  - '@autonomos/cli@0.10.2'
+  - '@autonomos/core@0.10.2'
 
 onlyBuiltDependencies:
   - esbuild

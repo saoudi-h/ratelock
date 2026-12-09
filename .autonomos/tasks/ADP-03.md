@@ -1,0 +1,1 @@
+- [ ] **[ADP-03]** MongoDB adapter (TTL indexes) `Priority: ⚪` `Complexity: M`

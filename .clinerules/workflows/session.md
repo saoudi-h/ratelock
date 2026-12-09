@@ -10,7 +10,7 @@ description: 'Mandatory bootstrap for any new session. Invoke before any work be
 ## STEP 1 — Orient
 
 1. Read the root `AGENT.md`.
-2. Read `.autonomos/TASKS.md`: open work and Current direction. Archives are not bootstrap context; search them only for a specific question.
+2. Read `autonomos tasks` (or the files in `.autonomos/tasks/`): open work and Current direction. Archives are not bootstrap context; search them only for a specific question.
 3. Before writing prose for people, read the root `PERSONA.md`.
 4. When the CLI is available, run `autonomos status` through the project's own install (`pnpm exec`, `npx`); a global install may be older. Note version, budgets and pending migrations. Without the CLI, use Agent Migrations in `.autonomos/PROTOCOL.md` to check the manifest.
 

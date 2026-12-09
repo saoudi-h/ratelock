@@ -1,0 +1,1 @@
+- [ ] **[CORE-01]** Expose circuit breaker state getter for observability `Priority: ⚪` `Complexity: S`
