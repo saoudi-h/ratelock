@@ -34,6 +34,25 @@ const LUA = `
   return {allowed, current, remaining, ttl, now}
 `
 
+const LUA_PEEK = `
+  -- ratelock-peek
+  local key = KEYS[1]
+  local window = tonumber(ARGV[1])
+  local limit = tonumber(ARGV[2])
+
+  local time = redis.call('TIME')
+  local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+  local window_start = math.floor(now / window) * window
+  local ttl = window_start + window - now
+  local current = tonumber(redis.call('GET', key)) or 0
+  local allowed = current < limit and 1 or 0
+  local remaining = math.max(0, limit - current)
+  return {allowed, current, remaining, ttl, now}
+`
+
+const LUA_DELETE = `redis.call('DEL', KEYS[1])`
+
 export async function createFixedWindow<Config extends FixedWindowOptions & RedisLimiterOptions>(
     config: Config,
     connect: ConnectionFactory<Config>
@@ -42,6 +61,8 @@ export async function createFixedWindow<Config extends FixedWindowOptions & Redi
     const { limit, windowMs, prefix = 'fw' } = config
     const { client, disconnect } = await connect(config)
     const script = createScriptRunner(client, LUA)
+    const peekScript = createScriptRunner(client, LUA_PEEK)
+    const deleteScript = createScriptRunner(client, LUA_DELETE)
 
     const limiter: Limiter<FixedWindowResult> = {
         async check(id: string): Promise<FixedWindowResult> {
@@ -76,6 +97,24 @@ export async function createFixedWindow<Config extends FixedWindowOptions & Redi
                     reset: now + Number(result[3]),
                 }
             })
+        },
+
+        async peek(id: string): Promise<FixedWindowResult> {
+            const raw = await peekScript.execute({
+                keys: [`${prefix}:${id}`],
+                args: [windowMs.toString(), limit.toString()],
+            })
+            const result = raw as [unknown, unknown, unknown, unknown, unknown]
+            const now = Number(result[4])
+            return {
+                allowed: Number(result[0]) === 1,
+                remaining: Number(result[2]),
+                reset: now + Number(result[3]),
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            await deleteScript.execute({ keys: [`${prefix}:${id}`], args: [] })
         },
 
         async destroy() {

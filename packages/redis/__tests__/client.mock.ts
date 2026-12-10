@@ -50,6 +50,79 @@ export class MockRedisClient implements RedisClientLike {
         const { keys, arguments: args } = options
         const normalized = script.replace(/\s+/g, ' ').trim()
 
+        // 0. Delete script: `redis.call('DEL', KEYS[...])` as the whole script.
+        if (normalized.startsWith(`redis.call('DEL', KEYS[`)) {
+            let deleted = 0
+            for (const key of keys) {
+                if (this.store.delete(key)) deleted++
+                if (this.zsets.delete(key)) deleted++
+                if (this.hashes.delete(key)) deleted++
+            }
+            return deleted
+        }
+
+        // 0b. Peek scripts (read-only variants of the check scripts below).
+        if (normalized.includes('ratelock-peek')) {
+            const now = Date.now()
+            this.cleanExpired(now)
+            if (normalized.includes('ZCARD')) {
+                // Sliding peek
+                const key = keys[0]!
+                const windowMs = parseInt(args[0]!, 10)
+                const limit = parseInt(args[1]!, 10)
+                const zset = this.zsets.get(key)
+                const elements = zset ? zset.elements.filter(el => el.score > now - windowMs) : []
+                if (zset) zset.elements = elements
+                const count = elements.length
+                const oldestTs = elements.length > 0 ? elements[0]!.score : now - windowMs
+                return [count < limit ? 1 : 0, count, Math.max(0, limit - count), 0, oldestTs, now]
+            }
+            if (normalized.includes('HMGET')) {
+                // Token peek
+                const key = keys[0]!
+                const capacity = parseInt(args[0]!, 10)
+                const refillRate = parseFloat(args[1]!)
+                const hash = this.hashes.get(key)
+                const tokens = hash ? parseFloat(hash.fields['tokens']!) : capacity
+                const lastRefill = hash ? parseInt(hash.fields['last_refill']!, 10) : now
+                const refilled = Math.min(
+                    capacity,
+                    tokens + ((now - lastRefill) / 1000) * refillRate
+                )
+                const allowed = refilled >= 1 ? 1 : 0
+                const refillTime =
+                    allowed === 1 ? 0 : Math.ceil(((1 - refilled) / refillRate) * 1000)
+                return [allowed, Math.floor(refilled), refillTime]
+            }
+            if (normalized.includes('startKey')) {
+                // Individual peek
+                const windowMs = parseInt(args[0]!, 10)
+                const limit = parseInt(args[1]!, 10)
+                const startRow = this.store.get(keys[0]!)
+                const start = startRow ? parseInt(startRow.value, 10) : NaN
+                if (!startRow || now >= start + windowMs) {
+                    return [1, 0, limit, now + windowMs]
+                }
+                const countRow = this.store.get(keys[1]!)
+                const current = countRow ? parseInt(countRow.value, 10) : 0
+                return [
+                    current < limit ? 1 : 0,
+                    current,
+                    Math.max(0, limit - current),
+                    start + windowMs,
+                ]
+            }
+            // Fixed peek
+            const key = keys[0]!
+            const windowMs = parseInt(args[0]!, 10)
+            const limit = parseInt(args[1]!, 10)
+            const windowStart = Math.floor(now / windowMs) * windowMs
+            const ttl = windowStart + windowMs - now
+            const row = this.store.get(key)
+            const current = row ? parseInt(row.value, 10) : 0
+            return [current < limit ? 1 : 0, current, Math.max(0, limit - current), ttl, now]
+        }
+
         // 1. Fixed Window script
         if (normalized.includes('math.floor(now / window) * window')) {
             const key = keys[0]!

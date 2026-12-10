@@ -77,5 +77,56 @@ export function slidingWindowContract(createLimiter: SlidingWindowFactory): void
             expect(results[0]!.remaining - results[1]!.remaining).toBe(1)
             await steadyLimiter.destroy?.()
         })
+
+        it('peek reports a fresh identifier without consuming quota', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            const now = Date.now()
+            const fresh = await peek('sw-peek-fresh')
+            expect(fresh.allowed).toBe(true)
+            expect(fresh.remaining).toBe(5)
+            expect(fresh.windowEnd - fresh.windowStart).toBe(60_000)
+            expect(fresh.reset).toBe(fresh.windowEnd)
+            expect(fresh.windowStart).toBeLessThanOrEqual(now)
+            expect(fresh.windowStart).toBeGreaterThan(now - 61_000)
+            // Peeking again changes nothing.
+            expect((await peek('sw-peek-fresh')).remaining).toBe(5)
+            await steadyLimiter.check('sw-peek-fresh')
+            const afterOne = await peek('sw-peek-fresh')
+            expect(afterOne.allowed).toBe(true)
+            expect(afterOne.remaining).toBe(4)
+            expect(afterOne.windowStart).toBeGreaterThan(now - 5000)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek reports exhaustion without freeing quota', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            for (let i = 0; i < 5; i++) {
+                await steadyLimiter.check('sw-peek-full')
+            }
+            const full = await peek('sw-peek-full')
+            expect(full.allowed).toBe(false)
+            expect(full.remaining).toBe(0)
+            expect((await steadyLimiter.check('sw-peek-full')).allowed).toBe(false)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('delete resets quota and tolerates unknown identifiers', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            for (let i = 0; i < 5; i++) {
+                await steadyLimiter.check('sw-delete-me')
+            }
+            expect((await steadyLimiter.check('sw-delete-me')).allowed).toBe(false)
+            await steadyLimiter.delete!('sw-delete-me')
+            const peeked = await steadyLimiter.peek!('sw-delete-me')
+            expect(peeked.allowed).toBe(true)
+            expect(peeked.remaining).toBe(5)
+            const after = await steadyLimiter.check('sw-delete-me')
+            expect(after.allowed).toBe(true)
+            expect(after.remaining).toBe(4)
+            await expect(steadyLimiter.delete!('sw-never-seen')).resolves.toBeUndefined()
+            await steadyLimiter.destroy?.()
+        })
     })
 }

@@ -83,6 +83,30 @@ export async function fixedWindow(
         checkBatch(ids: string[]): Promise<FixedWindowResult[]> {
             return Promise.all(ids.map(id => limiter.check(id)))
         },
+        async peek(id: string): Promise<FixedWindowResult> {
+            const key = `${prefix}:${id}`
+            const now = Date.now()
+            const entry = state.get(key)
+            if (!entry || now >= entry.reset) {
+                return {
+                    allowed: true,
+                    remaining: limit,
+                    reset: Math.floor(now / windowMs) * windowMs + windowMs,
+                }
+            }
+            state.delete(key)
+            state.set(key, entry)
+            return {
+                allowed: entry.count < limit,
+                remaining: Math.max(0, limit - entry.count),
+                reset: entry.reset,
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            state.delete(`${prefix}:${id}`)
+        },
+
         async destroy() {
             state.clear()
         },

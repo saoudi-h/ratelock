@@ -84,6 +84,30 @@ export async function slidingWindow(
         checkBatch(ids: string[]): Promise<SlidingWindowResult[]> {
             return Promise.all(ids.map(id => limiter.check(id)))
         },
+        async peek(id: string): Promise<SlidingWindowResult> {
+            const key = `${prefix}:${id}`
+            const timestamps = state.get(key) ?? []
+            const now = Date.now()
+            const cutoff = now - windowMs
+            const inWindow = timestamps.filter(ts => ts > cutoff)
+            const oldest = inWindow[0] ?? cutoff
+            if (timestamps.length > 0) {
+                state.delete(key)
+                state.set(key, timestamps)
+            }
+            return {
+                allowed: inWindow.length < limit,
+                remaining: Math.max(0, limit - inWindow.length),
+                reset: oldest + windowMs,
+                windowStart: oldest,
+                windowEnd: oldest + windowMs,
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            state.delete(`${prefix}:${id}`)
+        },
+
         async destroy() {
             state.clear()
         },

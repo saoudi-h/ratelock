@@ -74,6 +74,27 @@ const limiter = await individualFixedWindow({
 | Token Bucket            | Low    | Good      | Yes           | Shared         |
 | Individual Fixed Window | Low    | Good      | No            | Independent    |
 
+## Peek and Delete
+
+Every limiter can also report or reset one identifier without going through `check`:
+
+```typescript
+const state = await limiter.peek('user-42')
+// { allowed: false, remaining: 0, reset: 1735689600000 }
+// `allowed` tells you whether a check right now would pass.
+
+await limiter.delete('user-42') // back to a fresh quota
+```
+
+`peek` never consumes quota: call it as often as you like, the counts do not move. An identifier that has never been seen peeks as a fresh quota (`allowed: true`, full `remaining`).
+
+`delete` clears the identifier's state. Deleting an unknown identifier does nothing and does not throw.
+
+Two details worth knowing:
+
+- `peek` always reads live state. It bypasses the result cache and the circuit breaker, because it is an operator action, not request traffic.
+- With a cache configured, `delete` also evicts the cached entry, so the next `check` reads fresh state.
+
 ## Choosing a Strategy
 
 - **Start with Fixed Window** - it's the simplest and works for most cases

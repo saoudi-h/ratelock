@@ -87,3 +87,42 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
         })
     }
 }
+
+// Read-only: the LEFT JOIN always returns one row so `now_ms` comes from the
+// server clock even for a missing key. A stale row (expires_at <= now) reads
+// as a fresh window, exactly like the upsert in check.
+const sqlPeek = `SELECT t.count,
+                        (extract(epoch from t.expires_at) * 1000)::bigint as reset_ms,
+                        (extract(epoch from clock_timestamp()) * 1000)::bigint as now_ms
+                 FROM (SELECT clock_timestamp() AS now_ts) c
+                 LEFT JOIN ${TABLE} t ON t.key = $1 -- ratelock-peek`
+
+export function createPgPeek(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await drv.query<{
+            count: number | null
+            reset_ms: string | number | null
+            now_ms: string | number
+        }>(sqlPeek, [key])
+        const row = rows[0]!
+        const nowMs = Number(row.now_ms)
+        const fresh = row.count != null && row.reset_ms != null && Number(row.reset_ms) > nowMs
+        const count = fresh ? Number(row.count) : 0
+        const reset = fresh
+            ? Number(row.reset_ms)
+            : Math.floor(nowMs / windowMs) * windowMs + windowMs
+        return {
+            allowed: count < limit,
+            remaining: Math.max(0, limit - count),
+            reset,
+        }
+    }
+}
+
+export function createPgDelete(drv: PgDriver, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await drv.query(`DELETE FROM ${TABLE} WHERE key = $1 -- ratelock-delete`, [key])
+    }
+}

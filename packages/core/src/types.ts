@@ -4,6 +4,19 @@ export interface Limiter<T> {
     check(id: string): Promise<T>
     /** Check multiple identifiers in a single call. */
     checkBatch(ids: string[]): Promise<T[]>
+    /**
+     * Return the current result for the given identifier without consuming
+     * any quota. `allowed` reports whether a `check()` right now would pass,
+     * and `remaining`/`tokens` reflect the state before this call. Optional:
+     * present on all built-in engine limiters.
+     */
+    peek?(id: string): Promise<T>
+    /**
+     * Delete all stored state for the given identifier. The next `check()`
+     * starts from a fresh quota. Deleting an unknown identifier is a no-op.
+     * Optional: present on all built-in engine limiters.
+     */
+    delete?(id: string): Promise<void>
     /** Release resources held by this limiter (connections, timers, etc.). */
     destroy?(): Promise<void>
     /**

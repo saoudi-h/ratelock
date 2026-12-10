@@ -86,5 +86,47 @@ export function tokenBucketContract(createLimiter: TokenBucketFactory): void {
             expect(denied.refillTime).toBeLessThanOrEqual(600)
             await steadyLimiter.destroy?.()
         })
+
+        it('peek reports a fresh identifier without consuming tokens', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 2, refillRate: 0.1 })
+            const peek = steadyLimiter.peek!
+            const fresh = await peek('tb-peek-fresh')
+            expect(fresh.allowed).toBe(true)
+            expect(fresh.tokens).toBe(2)
+            expect(fresh.remaining).toBe(2)
+            expect(fresh.refillTime).toBe(0)
+            expect((await peek('tb-peek-fresh')).tokens).toBe(2)
+            await steadyLimiter.check('tb-peek-fresh')
+            const afterOne = await peek('tb-peek-fresh')
+            expect(afterOne.allowed).toBe(true)
+            expect(afterOne.tokens).toBe(1)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek reports an empty bucket without granting a token', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 2, refillRate: 0.1 })
+            const peek = steadyLimiter.peek!
+            await steadyLimiter.check('tb-peek-empty')
+            await steadyLimiter.check('tb-peek-empty')
+            const empty = await peek('tb-peek-empty')
+            expect(empty.allowed).toBe(false)
+            expect(empty.tokens).toBe(0)
+            expect(empty.refillTime).toBeGreaterThan(0)
+            expect((await steadyLimiter.check('tb-peek-empty')).allowed).toBe(false)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('delete refills the bucket and tolerates unknown identifiers', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 2, refillRate: 0.1 })
+            await steadyLimiter.check('tb-delete-me')
+            await steadyLimiter.check('tb-delete-me')
+            expect((await steadyLimiter.check('tb-delete-me')).allowed).toBe(false)
+            await steadyLimiter.delete!('tb-delete-me')
+            const peeked = await steadyLimiter.peek!('tb-delete-me')
+            expect(peeked.allowed).toBe(true)
+            expect(peeked.tokens).toBe(2)
+            await expect(steadyLimiter.delete!('tb-never-seen')).resolves.toBeUndefined()
+            await steadyLimiter.destroy?.()
+        })
     })
 }

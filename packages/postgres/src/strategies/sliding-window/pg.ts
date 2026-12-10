@@ -1,5 +1,5 @@
 import type { PgDriver } from '../../drivers/types'
-import { TABLE, buildKey, buildResult } from './shared'
+import { TABLE, buildKey, buildPeekResult, buildResult } from './shared'
 
 type LogRow = {
     allowed: boolean
@@ -193,5 +193,47 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
             })
         }
         return drv.transaction ? drv.transaction(run) : run(drv)
+    }
+}
+
+// Read-only aggregate over in-window entries (ts > now - windowMs, same
+// boundary as check). The aggregate always returns one row; oldest_ts_ms is
+// 0 when the window is empty.
+const SQL_PEEK = `
+WITH clock AS (
+  SELECT clock_timestamp() AS now_ts
+)
+SELECT
+  count(*)::int AS cnt,
+  COALESCE((extract(epoch FROM min(ts)) * 1000)::bigint, 0) AS oldest_ts_ms,
+  (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
+FROM ${TABLE}
+WHERE key = $1 AND ts > (SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond')
+-- ratelock-peek
+`
+
+export function createPgPeek(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await drv.query<{
+            cnt: number
+            oldest_ts_ms: string | number
+            now_ms: string | number
+        }>(SQL_PEEK, [key, windowMs])
+        const row = rows[0]!
+        return buildPeekResult(
+            Number(row.cnt),
+            Number(row.oldest_ts_ms),
+            Number(row.now_ms),
+            windowMs,
+            limit
+        )
+    }
+}
+
+export function createPgDelete(drv: PgDriver, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await drv.query(`DELETE FROM ${TABLE} WHERE key = $1 -- ratelock-delete`, [key])
     }
 }

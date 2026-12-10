@@ -131,3 +131,42 @@ export function createPgCheckBatch(
         return results
     }
 }
+
+const sqlPeek = `WITH clock AS (
+                   SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+                 )
+                 SELECT t.tokens, t.capacity, t.refill_rate, t.last_refill,
+                        (SELECT now_s FROM clock) AS now_s
+                 FROM clock
+                 LEFT JOIN ${TABLE} t ON t.key = $1 -- ratelock-peek`
+
+export function createPgPeek(drv: PgDriver, prefix: string, capacity: number, refillRate: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await drv.query<{
+            tokens: number | null
+            capacity: number | null
+            refill_rate: number | null
+            last_refill: number | null
+            now_s: number | string
+        }>(sqlPeek, [key])
+        const row = rows[0]!
+        if (row.tokens == null) {
+            return buildResult(capacity, refillRate, true)
+        }
+        const cap = Number(row.capacity)
+        const rate = Number(row.refill_rate)
+        const refilled = Math.min(
+            cap,
+            Number(row.tokens) + (Number(row.now_s) - Number(row.last_refill)) * rate
+        )
+        return buildResult(refilled, rate, refilled >= 1)
+    }
+}
+
+export function createPgDelete(drv: PgDriver, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await drv.query(`DELETE FROM ${TABLE} WHERE key = $1 -- ratelock-delete`, [key])
+    }
+}

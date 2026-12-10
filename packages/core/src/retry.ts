@@ -49,12 +49,49 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
         throw lastError
     }
 
+    // peek/delete are idempotent, so the same retry policy applies safely.
+    const retryPeek = async (id: string): Promise<T> => {
+        let lastError: unknown
+        for (let attempt = 0; attempt < config.maxAttempts; attempt++) {
+            try {
+                return await limiter.peek!(id)
+            } catch (err) {
+                lastError = err
+                if (config.shouldRetry && !config.shouldRetry(err)) throw err
+                if (attempt === config.maxAttempts - 1) break
+                const exp = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs)
+                const delay = Math.random() * exp
+                await new Promise(r => setTimeout(r, delay))
+            }
+        }
+        throw lastError
+    }
+
+    const retryDelete = async (id: string): Promise<void> => {
+        let lastError: unknown
+        for (let attempt = 0; attempt < config.maxAttempts; attempt++) {
+            try {
+                return await limiter.delete!(id)
+            } catch (err) {
+                lastError = err
+                if (config.shouldRetry && !config.shouldRetry(err)) throw err
+                if (attempt === config.maxAttempts - 1) break
+                const exp = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs)
+                const delay = Math.random() * exp
+                await new Promise(r => setTimeout(r, delay))
+            }
+        }
+        throw lastError
+    }
+
     return {
         check: retry,
         checkBatch: retryBatch,
         async destroy() {
             await limiter.destroy?.()
         },
+        ...(limiter.peek ? { peek: retryPeek } : {}),
+        ...(limiter.delete ? { delete: retryDelete } : {}),
         ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }
 }

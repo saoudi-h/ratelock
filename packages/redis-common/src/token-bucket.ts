@@ -39,6 +39,30 @@ const LUA = `
   return {allowed, math.floor(tokens), time_until_next}
 `
 
+const LUA_PEEK = `
+  -- ratelock-peek
+  local key = KEYS[1]
+  local capacity = tonumber(ARGV[1])
+  local refill_rate = tonumber(ARGV[2])
+
+  local time = redis.call('TIME')
+  local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+  local bucket = redis.call('HMGET', key, 'tokens', 'last_refill')
+  local tokens = tonumber(bucket[1]) or capacity
+  local last_refill = tonumber(bucket[2]) or now
+  local time_elapsed = (now - last_refill) / 1000
+  tokens = math.min(capacity, tokens + time_elapsed * refill_rate)
+  local allowed = tokens >= 1 and 1 or 0
+  local time_until_next = 0
+  if allowed == 0 then
+    time_until_next = math.ceil((1 - tokens) / refill_rate * 1000)
+  end
+  return {allowed, math.floor(tokens), time_until_next}
+`
+
+const LUA_DELETE = `redis.call('DEL', KEYS[1])`
+
 export async function createTokenBucket<Config extends TokenBucketOptions & RedisLimiterOptions>(
     config: Config,
     connect: ConnectionFactory<Config>
@@ -50,6 +74,8 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
     const ttlMs = Math.ceil(capacity / refillRate) * 1000
     const { client, disconnect } = await connect(config)
     const script = createScriptRunner(client, LUA)
+    const peekScript = createScriptRunner(client, LUA_PEEK)
+    const deleteScript = createScriptRunner(client, LUA_DELETE)
 
     const limiter: Limiter<TokenBucketResult> = {
         async check(id: string): Promise<TokenBucketResult> {
@@ -86,6 +112,25 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
                     refillTime: Number(result[2]),
                 }
             })
+        },
+
+        async peek(id: string): Promise<TokenBucketResult> {
+            const raw = await peekScript.execute({
+                keys: [`${prefix}:${id}`],
+                args: [capacity.toString(), refillRate.toString()],
+            })
+            const result = raw as [unknown, unknown, unknown]
+            const tokens = Number(result[1])
+            return {
+                allowed: Number(result[0]) === 1,
+                remaining: tokens,
+                tokens,
+                refillTime: Number(result[2]),
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            await deleteScript.execute({ keys: [`${prefix}:${id}`], args: [] })
         },
 
         async destroy() {

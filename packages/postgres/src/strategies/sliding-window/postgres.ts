@@ -1,4 +1,4 @@
-import { TABLE, buildKey, buildResult } from './shared'
+import { TABLE, buildKey, buildPeekResult, buildResult } from './shared'
 
 type LogRow = {
     allowed: boolean
@@ -171,5 +171,38 @@ export function createPostgresCheckBatch(
                 )
             })
         })
+    }
+}
+
+export function createPostgresPeek(sql: any, prefix: string, windowMs: number, limit: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await sql`
+            WITH clock AS (
+              SELECT clock_timestamp() AS now_ts
+            )
+            SELECT
+              count(*)::int AS cnt,
+              COALESCE((extract(epoch FROM min(ts)) * 1000)::bigint, 0) AS oldest_ts_ms,
+              (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
+            FROM ${sql(TABLE)}
+            WHERE key = ${key} AND ts > (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
+            -- ratelock-peek
+        `
+        const row = rows[0]!
+        return buildPeekResult(
+            Number(row.cnt),
+            Number(row.oldest_ts_ms),
+            Number(row.now_ms),
+            windowMs,
+            limit
+        )
+    }
+}
+
+export function createPostgresDelete(sql: any, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await sql`DELETE FROM ${sql(TABLE)} WHERE key = ${key} -- ratelock-delete`
     }
 }

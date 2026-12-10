@@ -24,6 +24,16 @@ export class MockPgDriver implements PgDriver {
         if (normalized.includes('DROP TABLE')) return [] as T[]
         if (normalized.includes('DROP INDEX')) return [] as T[]
 
+        // Peek SELECTs (read-only; LEFT JOIN always yields one row).
+        if (normalized.includes('ratelock-peek')) {
+            return this.handlePeek(normalized, params ?? []) as T[]
+        }
+
+        // Single-key delete (limiter.delete).
+        if (normalized.startsWith('DELETE FROM') && normalized.includes('ratelock-delete')) {
+            return this.handleSingleDelete(normalized, params ?? []) as T[]
+        }
+
         // Async prune (cleanup.ts): DELETE FROM ratelock.sliding_window WHERE ts < cutoff
         if (normalized.startsWith('DELETE FROM') && !normalized.includes('WITH')) {
             return this.handlePrune(normalized, params ?? []) as T[]
@@ -58,6 +68,91 @@ export class MockPgDriver implements PgDriver {
         }
 
         return [] as T[]
+    }
+
+    private handlePeek(sql: string, params: unknown[]): Row[] {
+        const key = params[0] as string
+        const now = Date.now()
+
+        if (sql.includes('sliding_window')) {
+            const windowMs = params[1] as number
+            const table = this.getTable('sliding_window_log')
+            const entries: Row[] = []
+            for (const row of table.values()) {
+                if ((row.key as string) === key && (row.ts as number) > now - windowMs) {
+                    entries.push(row)
+                }
+            }
+            return [
+                {
+                    cnt: entries.length,
+                    oldest_ts_ms:
+                        entries.length > 0 ? Math.min(...entries.map(r => r.ts as number)) : 0,
+                    now_ms: now,
+                },
+            ]
+        }
+        if (sql.includes('token_bucket')) {
+            const row = this.getTable('token_bucket').get(key)
+            if (!row) {
+                return [
+                    {
+                        tokens: null,
+                        capacity: null,
+                        refill_rate: null,
+                        last_refill: null,
+                        now_s: now / 1000,
+                    },
+                ]
+            }
+            return [
+                {
+                    tokens: row.tokens,
+                    capacity: row.capacity,
+                    refill_rate: row.refill_rate,
+                    // Stored in ms here; the real column is epoch seconds.
+                    last_refill: (row.last_refill as number) / 1000,
+                    now_s: now / 1000,
+                },
+            ]
+        }
+        if (sql.includes('individual_fixed_window')) {
+            const row = this.getTable('individual_fixed_window').get(key)
+            if (!row) return [{ count: null, window_start: null, now_ms: now }]
+            return [
+                {
+                    count: row.count,
+                    window_start: new Date(row.window_start as number).toISOString(),
+                    now_ms: now,
+                },
+            ]
+        }
+        // fixed_window
+        const row = this.getTable('fixed_window').get(key)
+        if (!row) return [{ count: null, reset_ms: null, now_ms: now }]
+        return [{ count: row.count, reset_ms: row.expires_at, now_ms: now }]
+    }
+
+    private handleSingleDelete(sql: string, params: unknown[]): Row[] {
+        const key = params[0] as string
+
+        if (sql.includes('sliding_window')) {
+            const table = this.getTable('sliding_window_log')
+            for (const [k, row] of table) {
+                if ((row.key as string) === key) table.delete(k)
+            }
+            return []
+        }
+        if (sql.includes('individual_fixed_window')) {
+            this.getTable('individual_fixed_window').delete(key)
+            return []
+        }
+        if (sql.includes('token_bucket')) {
+            this.getTable('token_bucket').delete(key)
+            return []
+        }
+        this.getTable('fixed_window').delete(key)
+        return []
     }
 
     private handlePrune(sql: string, params: unknown[]): Row[] {

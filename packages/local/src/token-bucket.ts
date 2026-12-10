@@ -103,6 +103,32 @@ export async function tokenBucket(
         checkBatch(ids: string[]): Promise<TokenBucketResult[]> {
             return Promise.all(ids.map(id => limiter.check(id)))
         },
+        async peek(id: string): Promise<TokenBucketResult> {
+            const key = `${prefix}:${id}`
+            const bucket = state.get(key)
+            if (!bucket) {
+                return { allowed: true, remaining: capacity, tokens: capacity, refillTime: 0 }
+            }
+            const now = Date.now()
+            const refilled = Math.min(
+                capacity,
+                bucket.tokens + ((now - bucket.lastRefill) / 1000) * refillRate
+            )
+            state.delete(key)
+            state.set(key, bucket)
+            const allowed = refilled >= 1
+            return {
+                allowed,
+                remaining: Math.floor(refilled),
+                tokens: Math.floor(refilled),
+                refillTime: allowed ? 0 : Math.ceil(((1 - refilled) / refillRate) * 1000),
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            state.delete(`${prefix}:${id}`)
+        },
+
         async destroy() {
             state.clear()
         },

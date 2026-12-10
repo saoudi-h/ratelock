@@ -133,3 +133,36 @@ export function createPostgresCheckBatch(
         return results
     }
 }
+
+export function createPostgresPeek(sql: any, prefix: string, capacity: number, refillRate: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await sql`
+            WITH clock AS (
+              SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+            )
+            SELECT t.tokens, t.capacity, t.refill_rate, t.last_refill,
+                   (SELECT now_s FROM clock) AS now_s
+            FROM clock
+            LEFT JOIN ${sql(TABLE)} t ON t.key = ${key} -- ratelock-peek
+        `
+        const row = rows[0]!
+        if (row.tokens == null) {
+            return buildResult(capacity, refillRate, true)
+        }
+        const cap = Number(row.capacity)
+        const rate = Number(row.refill_rate)
+        const refilled = Math.min(
+            cap,
+            Number(row.tokens) + (Number(row.now_s) - Number(row.last_refill)) * rate
+        )
+        return buildResult(refilled, rate, refilled >= 1)
+    }
+}
+
+export function createPostgresDelete(sql: any, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await sql`DELETE FROM ${sql(TABLE)} WHERE key = ${key} -- ratelock-delete`
+    }
+}

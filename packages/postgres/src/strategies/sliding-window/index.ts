@@ -13,8 +13,13 @@ import { startAutoCleanup } from '../../cleanup'
 import { runMigrations } from '../../migrations'
 import type { PostgresLimiterBaseConfig } from '../../types'
 import { detectAndCreate } from '../shared-connection'
-import { createPgCheck, createPgCheckBatch } from './pg'
-import { createPostgresCheck, createPostgresCheckBatch } from './postgres'
+import { createPgCheck, createPgCheckBatch, createPgDelete, createPgPeek } from './pg'
+import {
+    createPostgresCheck,
+    createPostgresCheckBatch,
+    createPostgresDelete,
+    createPostgresPeek,
+} from './postgres'
 
 export type SlidingWindowLimiterConfig = SlidingWindowOptions & PostgresLimiterBaseConfig
 
@@ -36,6 +41,8 @@ export async function slidingWindow(
         limiter = {
             check: createPostgresCheck(conn.sql, prefix, windowMs, limit),
             checkBatch: createPostgresCheckBatch(conn.sql, prefix, windowMs, limit),
+            peek: createPostgresPeek(conn.sql, prefix, windowMs, limit),
+            delete: createPostgresDelete(conn.sql, prefix),
             async destroy() {
                 cleanupHandle?.stop()
                 await conn.end()
@@ -45,6 +52,8 @@ export async function slidingWindow(
         limiter = {
             check: createPgCheck(conn.driver, prefix, windowMs, limit),
             checkBatch: createPgCheckBatch(conn.driver, prefix, windowMs, limit),
+            peek: createPgPeek(conn.driver, prefix, windowMs, limit),
+            delete: createPgDelete(conn.driver, prefix),
             async destroy() {
                 cleanupHandle?.stop()
                 await conn.end()

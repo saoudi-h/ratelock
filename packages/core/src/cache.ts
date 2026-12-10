@@ -91,6 +91,17 @@ export function withCache<T>(limiter: Limiter<T>, config?: CacheConfig): Limiter
         invalidate(id: string): void {
             cache.delete(id)
         },
+        // Peek bypasses the cache: it must report live backend state, and a
+        // cached denial would be stale the moment quota frees up.
+        ...(limiter.peek ? { peek: (id: string) => limiter.peek!(id) } : {}),
+        ...(limiter.delete
+            ? {
+                  delete: async (id: string): Promise<void> => {
+                      cache.delete(id)
+                      await limiter.delete!(id)
+                  },
+              }
+            : {}),
         async destroy() {
             cache.clear()
             await limiter.destroy?.()

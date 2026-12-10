@@ -89,3 +89,35 @@ export function createPostgresCheckBatch(
         })
     }
 }
+
+export function createPostgresPeek(sql: any, prefix: string, windowMs: number, limit: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await sql`
+            SELECT t.count,
+                   (extract(epoch from t.expires_at) * 1000)::bigint as reset_ms,
+                   (extract(epoch from clock_timestamp()) * 1000)::bigint as now_ms
+            FROM (SELECT clock_timestamp() AS now_ts) c
+            LEFT JOIN ${sql(TABLE)} t ON t.key = ${key} -- ratelock-peek
+        `
+        const row = rows[0]!
+        const nowMs = Number(row.now_ms)
+        const fresh = row.count != null && row.reset_ms != null && Number(row.reset_ms) > nowMs
+        const count = fresh ? Number(row.count) : 0
+        const reset = fresh
+            ? Number(row.reset_ms)
+            : Math.floor(nowMs / windowMs) * windowMs + windowMs
+        return {
+            allowed: count < limit,
+            remaining: Math.max(0, limit - count),
+            reset,
+        }
+    }
+}
+
+export function createPostgresDelete(sql: any, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await sql`DELETE FROM ${sql(TABLE)} WHERE key = ${key} -- ratelock-delete`
+    }
+}
