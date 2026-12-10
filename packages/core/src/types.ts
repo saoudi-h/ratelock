@@ -4,6 +4,19 @@ export interface Limiter<T> {
     check(id: string): Promise<T>
     /** Check multiple identifiers in a single call. */
     checkBatch(ids: string[]): Promise<T[]>
+    /**
+     * Return the current result for the given identifier without consuming
+     * any quota. `allowed` reports whether a `check()` right now would pass,
+     * and `remaining`/`tokens` reflect the state before this call. Optional:
+     * present on all built-in engine limiters.
+     */
+    peek?(id: string): Promise<T>
+    /**
+     * Delete all stored state for the given identifier. The next `check()`
+     * starts from a fresh quota. Deleting an unknown identifier is a no-op.
+     * Optional: present on all built-in engine limiters.
+     */
+    delete?(id: string): Promise<void>
     /** Release resources held by this limiter (connections, timers, etc.). */
     destroy?(): Promise<void>
     /**
@@ -31,11 +44,18 @@ export type FixedWindowResult = BaseResult & {
 export type SlidingWindowResult = BaseResult & {
     /** Number of requests remaining in the current window. */
     remaining: number
-    /** Epoch timestamp (ms) when the oldest entry expires. */
+    /**
+     * Epoch timestamp (ms) when the oldest entry expires and a slot frees up.
+     * Equal to `windowEnd`.
+     */
     reset: number
-    /** Epoch timestamp (ms) of the start of the current window. */
+    /**
+     * Epoch timestamp (ms) of the oldest entry still in the window, or
+     * `now - windowMs` when the window is empty. An entry at exactly
+     * `now - windowMs` is outside the window.
+     */
     windowStart: number
-    /** Epoch timestamp (ms) of the end of the current window. */
+    /** Epoch timestamp (ms) of `windowStart + windowMs`. */
     windowEnd: number
 }
 
@@ -108,6 +128,17 @@ export type RetryConfig = {
     baseDelayMs?: number
     /** Maximum delay between retries in milliseconds (default: 2000). */
     maxDelayMs?: number
+    /**
+     * Decide whether an error is worth retrying. Return `false` to rethrow
+     * immediately. Default: retry every error.
+     *
+     * Note: `check()` consumes quota on the backend, so retrying after an
+     * ambiguous failure (the backend applied the check but the response was
+     * lost) counts the identifier twice. Restrict retries to errors that
+     * happen before the backend could have applied the check, such as
+     * connection failures.
+     */
+    shouldRetry?: (err: unknown) => boolean
 }
 
 /** Configuration for the circuit breaker decorator. */

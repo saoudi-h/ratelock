@@ -6,7 +6,7 @@ import { Fragment, useRef } from 'react'
 import { gsap, registerGsap, ScrollTrigger } from '../../_lib/gsap'
 import { registerReplay } from '../../_lib/replay-registry'
 
-const firstLine = ['Rate', 'limiting.']
+const firstLine = ['Rate', 'limiting']
 
 /**
  * The headline of the page. The entrance is pure CSS (`.hero-animate` in
@@ -77,7 +77,7 @@ export function HeroTitle() {
             <span
                 data-gradient-line
                 className="text-gradient hero-gradient-line inline-block pb-1.5">
-                Done right.
+                Node.js &amp; Bun.
             </span>
         </h1>
     )

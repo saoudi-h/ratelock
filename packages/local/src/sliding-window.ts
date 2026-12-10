@@ -1,6 +1,7 @@
 import type { Limiter, SlidingWindowOptions, SlidingWindowResult } from '@ratelock/core'
 import {
     validateSlidingWindowOptions,
+    withCache,
     withCircuitBreaker,
     withFallback,
     withRetry,
@@ -39,9 +40,14 @@ export async function slidingWindow(
             }
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -57,7 +63,10 @@ export async function slidingWindow(
             const allowed = timestamps.length < limit
             if (allowed) timestamps.push(now)
 
+            // Refresh recency so active keys survive LRU eviction.
+            state.delete(key)
             state.set(key, timestamps)
+            evictOverflow()
 
             if (++ops % 100 === 0) sweep()
 
@@ -75,11 +84,36 @@ export async function slidingWindow(
         checkBatch(ids: string[]): Promise<SlidingWindowResult[]> {
             return Promise.all(ids.map(id => limiter.check(id)))
         },
+        async peek(id: string): Promise<SlidingWindowResult> {
+            const key = `${prefix}:${id}`
+            const timestamps = state.get(key) ?? []
+            const now = Date.now()
+            const cutoff = now - windowMs
+            const inWindow = timestamps.filter(ts => ts > cutoff)
+            const oldest = inWindow[0] ?? cutoff
+            if (timestamps.length > 0) {
+                state.delete(key)
+                state.set(key, timestamps)
+            }
+            return {
+                allowed: inWindow.length < limit,
+                remaining: Math.max(0, limit - inWindow.length),
+                reset: oldest + windowMs,
+                windowStart: oldest,
+                windowEnd: oldest + windowMs,
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            state.delete(`${prefix}:${id}`)
+        },
+
         async destroy() {
             state.clear()
         },
     }
 
+    if (config.cache) limiter = withCache(limiter, config.cache)
     if (config.retry) limiter = withRetry(limiter, config.retry)
     if (config.circuitBreaker) limiter = withCircuitBreaker(limiter, config.circuitBreaker)
     if (config.fallback) limiter = withFallback(limiter, config.fallback)

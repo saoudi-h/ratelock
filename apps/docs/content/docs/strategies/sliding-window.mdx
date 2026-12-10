@@ -1,6 +1,6 @@
 ---
 title: Sliding Window
-description: Smooth rate limiting with per-request timestamp tracking.
+description: Per-request timestamps in a trailing window, so counts decay continuously.
 ---
 
 The Sliding Window strategy tracks individual request timestamps and counts requests within a rolling time window. This eliminates the boundary burst problem of Fixed Window.
@@ -34,7 +34,7 @@ const limiter = await slidingWindow({
 })
 
 const result = await limiter.check('user:123')
-// { allowed: true, remaining: 99, reset: 1716000060000, windowStart: 1716000000000, windowEnd: 1716000060000 }
+// allowed, 99 left; windowStart is this check, windowEnd and reset are 60s later (epoch ms)
 ```
 
 ## Result Fields
@@ -47,14 +47,13 @@ The check result returned by the Sliding Window limiter:
 
 **Pros:**
 
-- No boundary burst problem
-- More accurate rate limiting
-- Smooth request distribution
+- No boundary burst: entries expire individually as they age past `windowMs`
+- The count is the exact trailing-window total, not an aligned bucket
 
 **Cons:**
 
 - Higher memory usage (stores individual timestamps)
-- Slightly slower than Fixed Window
+- Each check scans the key's in-window timestamps
 - Requires cleanup of expired entries
 
 ## When to Use

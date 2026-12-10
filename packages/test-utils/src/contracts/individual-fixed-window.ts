@@ -71,5 +71,53 @@ export function individualFixedWindowContract(createLimiter: IndividualFixedWind
             expect(results[1]!.allowed).toBe(true)
             await steadyLimiter.destroy?.()
         })
+
+        it('peek reports a fresh identifier without consuming quota', async () => {
+            const steadyLimiter = await createLimiter({ limit: 3, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            const now = Date.now()
+            const fresh = await peek('ifw-peek-fresh')
+            expect(fresh.allowed).toBe(true)
+            expect(fresh.remaining).toBe(3)
+            expect(fresh.reset).toBeGreaterThan(now)
+            expect(fresh.reset).toBeLessThanOrEqual(now + 61_000)
+            expect((await peek('ifw-peek-fresh')).remaining).toBe(3)
+            const first = await steadyLimiter.check('ifw-peek-fresh')
+            const afterOne = await peek('ifw-peek-fresh')
+            expect(afterOne.allowed).toBe(true)
+            expect(afterOne.remaining).toBe(2)
+            expect(afterOne.reset).toBe(first.reset)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek reports exhaustion without freeing quota', async () => {
+            const steadyLimiter = await createLimiter({ limit: 3, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            for (let i = 0; i < 3; i++) {
+                await steadyLimiter.check('ifw-peek-full')
+            }
+            const full = await peek('ifw-peek-full')
+            expect(full.allowed).toBe(false)
+            expect(full.remaining).toBe(0)
+            expect((await steadyLimiter.check('ifw-peek-full')).allowed).toBe(false)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('delete resets quota and tolerates unknown identifiers', async () => {
+            const steadyLimiter = await createLimiter({ limit: 3, windowMs: 60_000 })
+            for (let i = 0; i < 3; i++) {
+                await steadyLimiter.check('ifw-delete-me')
+            }
+            expect((await steadyLimiter.check('ifw-delete-me')).allowed).toBe(false)
+            await steadyLimiter.delete!('ifw-delete-me')
+            const peeked = await steadyLimiter.peek!('ifw-delete-me')
+            expect(peeked.allowed).toBe(true)
+            expect(peeked.remaining).toBe(3)
+            const after = await steadyLimiter.check('ifw-delete-me')
+            expect(after.allowed).toBe(true)
+            expect(after.remaining).toBe(2)
+            await expect(steadyLimiter.delete!('ifw-never-seen')).resolves.toBeUndefined()
+            await steadyLimiter.destroy?.()
+        })
     })
 }

@@ -35,9 +35,9 @@ jobs:
         id: changesets
         uses: changesets/action@v2
         with:
-          publish: pnpm release
-          title: "ci(changesets): :package: version packages"
-          commit: "ci(changesets): version packages"
+          publish-script: pnpm release
+          pr-title: "ci(changesets): :package: version packages"
+          commit-message: "ci(changesets): version packages"
           setupGitUser: false
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

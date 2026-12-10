@@ -1,6 +1,7 @@
 import type { FixedWindowOptions, FixedWindowResult, Limiter } from '@ratelock/core'
 import {
     validateFixedWindowOptions,
+    withCache,
     withCircuitBreaker,
     withFallback,
     withRetry,
@@ -37,9 +38,14 @@ export async function fixedWindow(
             if (entry && now >= entry.reset) state.delete(key)
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -53,16 +59,19 @@ export async function fixedWindow(
             const reset = windowStart + windowMs
 
             if (!entry || now >= entry.reset) {
+                state.delete(key)
                 state.set(key, { count: 1, reset })
+                evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return { allowed: true, remaining: limit - 1, reset }
             }
 
             const allowed = entry.count < limit
-            if (allowed) {
-                entry.count++
-                state.set(key, entry)
-            }
+            if (allowed) entry.count++
+            // Refresh recency: Map order is insertion order, so an active
+            // key must move to the end to survive LRU eviction.
+            state.delete(key)
+            state.set(key, entry)
 
             return {
                 allowed,
@@ -74,11 +83,36 @@ export async function fixedWindow(
         checkBatch(ids: string[]): Promise<FixedWindowResult[]> {
             return Promise.all(ids.map(id => limiter.check(id)))
         },
+        async peek(id: string): Promise<FixedWindowResult> {
+            const key = `${prefix}:${id}`
+            const now = Date.now()
+            const entry = state.get(key)
+            if (!entry || now >= entry.reset) {
+                return {
+                    allowed: true,
+                    remaining: limit,
+                    reset: Math.floor(now / windowMs) * windowMs + windowMs,
+                }
+            }
+            state.delete(key)
+            state.set(key, entry)
+            return {
+                allowed: entry.count < limit,
+                remaining: Math.max(0, limit - entry.count),
+                reset: entry.reset,
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            state.delete(`${prefix}:${id}`)
+        },
+
         async destroy() {
             state.clear()
         },
     }
 
+    if (config.cache) limiter = withCache(limiter, config.cache)
     if (config.retry) limiter = withRetry(limiter, config.retry)
     if (config.circuitBreaker) limiter = withCircuitBreaker(limiter, config.circuitBreaker)
     if (config.fallback) limiter = withFallback(limiter, config.fallback)

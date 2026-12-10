@@ -1,0 +1,95 @@
+---
+title: Error Handling
+description: What check() throws when a backend fails, and how the fallback, retry, and circuit breaker policies change that.
+---
+
+A `check()` call talks to a backend: Redis, PostgreSQL, or an HTTP endpoint for Upstash. Backends fail. This page covers what reaches your code when they do, and how to choose the behavior you want.
+
+## What `check()` throws by default
+
+Without any resilience policy, a backend error propagates unchanged:
+
+- Redis: the connection or command error from node-redis, ioredis, or the Bun client.
+- PostgreSQL: the query error from `pg` or postgres.js.
+- Upstash: the HTTP or network error from the REST client.
+
+Nothing wraps it. If you do not configure a policy, your `try`/`catch` sees the driver's own error type.
+
+```typescript
+import { fixedWindow } from '@ratelock/redis'
+
+const limiter = await fixedWindow({ limit: 100, windowMs: 60_000, url: 'redis://localhost:6379' })
+
+try {
+    const result = await limiter.check('user:123')
+    if (!result.allowed) {
+        return new Response('Too Many Requests', { status: 429 })
+    }
+} catch (err) {
+    // Redis is down: `err` is the driver's connection error.
+    return new Response('Service unavailable', { status: 503 })
+}
+```
+
+## The three fallback policies
+
+The [`withFallback`](./with-fallback) policy decides what a failed check returns instead of throwing. You can pass it in the engine config or wrap a limiter yourself:
+
+```typescript
+const limiter = await fixedWindow({
+    limit: 100,
+    windowMs: 60_000,
+    url: 'redis://localhost:6379',
+    fallback: 'deny',
+})
+```
+
+| Setup | Backend down | Your code receives |
+| --- | --- | --- |
+| No policy | `check()` rejects | The original driver error |
+| `fallback: 'allow'` | `check()` resolves | `{ allowed: true }` plus any `defaults` fields |
+| `fallback: 'deny'` | `check()` resolves | `{ allowed: false }` plus any `defaults` fields |
+| `fallback: 'throw'` | `check()` rejects | A `RatelockError` with the original error in `cause` |
+
+Two details worth knowing:
+
+- With `'allow'` or `'deny'`, string fields like `remaining` and `reset` are absent unless you pass them in `defaults`. Read them defensively or supply defaults: `fallback: 'deny'` settles the request, but downstream code that assumes `reset` exists will see `undefined`.
+- `'throw'` is the only policy that normalizes errors across engines. Catch `RatelockError` and read `err.cause` for the driver-specific detail.
+
+## Retrying is not free
+
+`check()` consumes quota on the backend. If the backend applied the check but the response was lost on the network, a retry counts the same identifier a second time. The [`withRetry`](./with-retry) policy retries every error by default, so restrict it to failures that happen before the backend could apply anything — connection refused, DNS, pool timeout — with `shouldRetry`:
+
+```typescript
+retry: {
+    maxAttempts: 3,
+    shouldRetry: err =>
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(String(err.code)),
+}
+```
+
+An error your predicate rejects is rethrown immediately, without consuming further attempts.
+
+## Circuit breaker errors
+
+With a [`withCircuitBreaker`](./with-circuit-breaker) policy, repeated failures open the breaker. While it is open, `check()` rejects with `CircuitBreakerOpenError` (a subclass of `RatelockError`) without calling the backend. Compose it with `fallback: 'deny'` if an open breaker should reject requests with a normal `429` instead of an exception in your handler.
+
+## Choosing a combination
+
+A setup that covers the common failures in one config:
+
+```typescript
+const limiter = await fixedWindow({
+    limit: 100,
+    windowMs: 60_000,
+    url: 'redis://localhost:6379',
+    retry: { maxAttempts: 3, shouldRetry: err => isConnectionError(err) },
+    circuitBreaker: { failureThreshold: 5, recoveryTimeoutMs: 30_000 },
+    fallback: 'deny',
+})
+```
+
+Transient network errors are retried. If the backend stays down, the breaker opens and further checks resolve as denied instead of throwing. Swap `fallback: 'deny'` for `'allow'` when dropping traffic during an outage is worse than admitting it.

@@ -29,6 +29,30 @@ export type SlidingWindowCheckResult = {
  *   entry exits the window, freeing a slot.
  * - `remaining`: `limit - count`, clamped at 0.
  */
+/**
+ * Peek variant of `buildResult`: no consumption happened, so `remaining`
+ * does not subtract 1 and `allowed` is "a check now would pass".
+ * `oldestTsMs` is 0 when the window holds no entry.
+ */
+export function buildPeekResult(
+    count: number,
+    oldestTsMs: number,
+    nowMs: number,
+    windowMs: number,
+    limit: number
+): SlidingWindowCheckResult {
+    const remaining = Math.max(0, limit - count)
+    const windowStart = oldestTsMs > 0 ? oldestTsMs : nowMs - windowMs
+    const windowEnd = windowStart + windowMs
+    return {
+        allowed: count < limit,
+        remaining,
+        reset: windowEnd,
+        windowStart,
+        windowEnd,
+    }
+}
+
 export function buildResult(
     count: number,
     oldestTsMs: number,

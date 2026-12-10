@@ -4,10 +4,6 @@ export function buildKey(prefix: string, id: string): string {
     return `${prefix}:${id}`
 }
 
-export function computeNextWindowStartMs(windowMs: number): number {
-    return (Math.floor(Date.now() / windowMs) + 1) * windowMs
-}
-
 export function parseRow(row: { count: number; reset_ms: string | number }): {
     count: number
     resetMs: number

@@ -5,17 +5,17 @@ const sqlCheck = `INSERT INTO ${TABLE} (key, count, window_start, expires_at)
              VALUES ($1, 1, NOW(), NOW() + $2::interval)
              ON CONFLICT (key) DO UPDATE SET
                window_start = CASE
-                 WHEN ${TABLE}.window_start < NOW() - $2::interval
+                 WHEN ${TABLE}.window_start <= NOW() - $2::interval
                  THEN NOW() ELSE ${TABLE}.window_start
                END,
                count = CASE
-                 WHEN ${TABLE}.window_start < NOW() - $2::interval
+                 WHEN ${TABLE}.window_start <= NOW() - $2::interval
                  THEN 1
                  WHEN ${TABLE}.count <= $3 THEN ${TABLE}.count + 1
                  ELSE ${TABLE}.count
                END,
                expires_at = CASE
-                 WHEN ${TABLE}.window_start < NOW() - $2::interval
+                 WHEN ${TABLE}.window_start <= NOW() - $2::interval
                  THEN NOW() + $2::interval
                  ELSE ${TABLE}.expires_at
                END
@@ -30,17 +30,17 @@ const sqlCheckBatch = `WITH input AS (
                    FROM input
                    ON CONFLICT (key) DO UPDATE SET
                      window_start = CASE
-                       WHEN ${TABLE}.window_start < NOW() - $2::interval
+                       WHEN ${TABLE}.window_start <= NOW() - $2::interval
                        THEN NOW() ELSE ${TABLE}.window_start
                      END,
                      count = CASE
-                       WHEN ${TABLE}.window_start < NOW() - $2::interval
+                       WHEN ${TABLE}.window_start <= NOW() - $2::interval
                        THEN 1
                        WHEN ${TABLE}.count <= $3 THEN ${TABLE}.count + 1
                        ELSE ${TABLE}.count
                      END,
                      expires_at = CASE
-                       WHEN ${TABLE}.window_start < NOW() - $2::interval
+                       WHEN ${TABLE}.window_start <= NOW() - $2::interval
                        THEN NOW() + $2::interval
                        ELSE ${TABLE}.expires_at
                      END
@@ -84,5 +84,40 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
             const { count, windowStartMs } = rowMap.get(key)!
             return buildResult(count, windowStartMs, windowMs, limit)
         })
+    }
+}
+
+const sqlPeek = `SELECT t.count, t.window_start,
+                        (extract(epoch from NOW()) * 1000)::bigint as now_ms
+                 FROM (SELECT NOW() AS now_ts) c
+                 LEFT JOIN ${TABLE} t ON t.key = $1 -- ratelock-peek`
+
+export function createPgPeek(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await drv.query<{
+            count: number | null
+            window_start: string | null
+            now_ms: string | number
+        }>(sqlPeek, [key])
+        const row = rows[0]!
+        const nowMs = Number(row.now_ms)
+        const fresh = { allowed: true, remaining: limit, reset: nowMs + windowMs }
+        if (row.count == null || row.window_start == null) return fresh
+        const windowStartMs = new Date(row.window_start).getTime()
+        if (windowStartMs + windowMs <= nowMs) return fresh
+        const count = Number(row.count)
+        return {
+            allowed: count < limit,
+            remaining: Math.max(0, limit - count),
+            reset: windowStartMs + windowMs,
+        }
+    }
+}
+
+export function createPgDelete(drv: PgDriver, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await drv.query(`DELETE FROM ${TABLE} WHERE key = $1 -- ratelock-delete`, [key])
     }
 }

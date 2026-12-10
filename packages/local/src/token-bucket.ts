@@ -1,6 +1,7 @@
 import type { Limiter, TokenBucketOptions, TokenBucketResult } from '@ratelock/core'
 import {
     validateTokenBucketOptions,
+    withCache,
     withCircuitBreaker,
     withFallback,
     withRetry,
@@ -41,9 +42,14 @@ export async function tokenBucket(
             }
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -56,6 +62,7 @@ export async function tokenBucket(
             if (!bucket) {
                 bucket = { tokens: capacity - 1, lastRefill: now }
                 state.set(key, bucket)
+                evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return {
                     allowed: true,
@@ -71,6 +78,7 @@ export async function tokenBucket(
             if (refilled >= 1) {
                 bucket.tokens = refilled - 1
                 bucket.lastRefill = now
+                state.delete(key)
                 state.set(key, bucket)
                 return {
                     allowed: true,
@@ -80,22 +88,53 @@ export async function tokenBucket(
                 }
             }
 
+            // Refresh recency so active keys survive LRU eviction.
+            state.delete(key)
+            state.set(key, bucket)
+
             return {
                 allowed: false,
-                remaining: Math.floor(bucket.tokens),
-                tokens: Math.floor(bucket.tokens),
-                refillTime: Math.ceil(((1 - bucket.tokens) / refillRate) * 1000),
+                remaining: Math.floor(refilled),
+                tokens: Math.floor(refilled),
+                refillTime: Math.ceil(((1 - refilled) / refillRate) * 1000),
             }
         },
 
         checkBatch(ids: string[]): Promise<TokenBucketResult[]> {
             return Promise.all(ids.map(id => limiter.check(id)))
         },
+        async peek(id: string): Promise<TokenBucketResult> {
+            const key = `${prefix}:${id}`
+            const bucket = state.get(key)
+            if (!bucket) {
+                return { allowed: true, remaining: capacity, tokens: capacity, refillTime: 0 }
+            }
+            const now = Date.now()
+            const refilled = Math.min(
+                capacity,
+                bucket.tokens + ((now - bucket.lastRefill) / 1000) * refillRate
+            )
+            state.delete(key)
+            state.set(key, bucket)
+            const allowed = refilled >= 1
+            return {
+                allowed,
+                remaining: Math.floor(refilled),
+                tokens: Math.floor(refilled),
+                refillTime: allowed ? 0 : Math.ceil(((1 - refilled) / refillRate) * 1000),
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            state.delete(`${prefix}:${id}`)
+        },
+
         async destroy() {
             state.clear()
         },
     }
 
+    if (config.cache) limiter = withCache(limiter, config.cache)
     if (config.retry) limiter = withRetry(limiter, config.retry)
     if (config.circuitBreaker) limiter = withCircuitBreaker(limiter, config.circuitBreaker)
     if (config.fallback) limiter = withFallback(limiter, config.fallback)

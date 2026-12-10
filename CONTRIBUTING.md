@@ -7,7 +7,7 @@ Thank you for your interest in contributing! We welcome all kinds of contributio
 ### Prerequisites
 
 - **Node.js >= 22** or **Bun >= 1.1** (CI runs on both; see the [Runtimes page](https://github.com/saoudi-h/ratelock/blob/main/apps/docs/content/docs/getting-started/runtimes.mdx))
-- **pnpm >= 10** (this project uses pnpm as its package manager)
+- **pnpm 12** (pinned via `packageManager` in the root `package.json`; Corepack will select it)
 - **Docker** (for running integration tests)
 
 ### Setup
@@ -35,12 +35,18 @@ ratelock/
 │   ├── core/          # Shared types, decorators, and utilities
 │   ├── local/         # In-memory adapter
 │   ├── redis/         # Redis adapter
+│   ├── upstash/       # Upstash Redis REST adapter
 │   ├── postgres/      # PostgreSQL adapter
+│   ├── express/       # Express middleware
+│   ├── fastify/       # Fastify plugin
+│   ├── hono/          # Hono middleware
+│   ├── elysia/        # Elysia plugin
+│   ├── nestjs/        # NestJS module and guard
 │   ├── bench/         # Benchmarking suite
 │   ├── test-utils/    # Shared test contracts (internal)
 │   └── vitest/        # Vitest project config (internal)
 ├── apps/
-│   └── docs/          # Documentation site (Next.js + Fumadocs)
+│   └── docs/          # Documentation site (TanStack Start + Fumadocs)
 ```
 
 ## Development Workflow
@@ -69,8 +75,8 @@ pnpm lint
 # Type-check everything
 pnpm typecheck
 
-# Run all tests
-pnpm test
+# Run all tests (root `pnpm test` is watch mode; use one-shot below for CI)
+pnpm test:coverage
 ```
 
 ### Integration Tests

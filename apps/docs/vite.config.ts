@@ -21,6 +21,7 @@ const staticPages = [
     { path: '/llms-txt', prerender: { enabled: true, outputPath: '/llms.txt' } },
     { path: '/llms-full-txt', prerender: { enabled: true, outputPath: '/llms-full.txt' } },
     { path: '/sitemap-xml', prerender: { enabled: true, outputPath: '/sitemap.xml' } },
+    { path: '/robots-txt', prerender: { enabled: true, outputPath: '/robots.txt' } },
     { path: '/blog-rss-xml', prerender: { enabled: true, outputPath: '/blog/rss.xml' } },
     { path: '/api-search', prerender: { enabled: true, outputPath: '/api/search' } },
     ...docsPaths.map(docsPath => ({

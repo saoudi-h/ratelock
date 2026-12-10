@@ -21,7 +21,8 @@ export const site = {
     name: 'RateLock',
     url: siteUrl,
     title: 'RateLock',
-    description: 'Bulletproof rate limiting for modern applications',
+    description:
+        'Rate limiting library for Node.js, Bun and Edge. Fixed window, sliding window and token bucket on Local, Redis, Upstash or PostgreSQL.',
     locale: 'en_US',
     githubUrl: 'https://github.com/saoudi-h/ratelock',
 } as const

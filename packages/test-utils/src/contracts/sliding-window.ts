@@ -32,9 +32,28 @@ export function slidingWindowContract(createLimiter: SlidingWindowFactory): void
         })
 
         it('provides windowStart and windowEnd', async () => {
+            const before = Date.now()
             const r = await limiter.check('sl-user-3')
             expect(r.windowStart).toBeGreaterThan(0)
             expect(r.windowEnd).toBeGreaterThan(r.windowStart)
+            // windowEnd is exactly one window after the oldest entry, and
+            // reset is that same moment (when the oldest entry expires).
+            expect(r.windowEnd - r.windowStart).toBe(500)
+            expect(r.reset).toBe(r.windowEnd)
+            // First check on a fresh key: the oldest entry is this check.
+            expect(r.windowStart).toBeGreaterThanOrEqual(before)
+            expect(r.windowStart).toBeLessThanOrEqual(Date.now())
+        })
+
+        it('windowStart stays at the oldest entry across later checks', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const first = await steadyLimiter.check('sw-oldest')
+            await new Promise(resolve => setTimeout(resolve, 250))
+            const second = await steadyLimiter.check('sw-oldest')
+            expect(second.windowStart).toBe(first.windowStart)
+            expect(second.windowEnd - second.windowStart).toBe(60_000)
+            expect(second.reset).toBe(second.windowEnd)
+            await steadyLimiter.destroy?.()
         })
 
         it('isolates different identifiers', async () => {
@@ -56,6 +75,57 @@ export function slidingWindowContract(createLimiter: SlidingWindowFactory): void
             expect(results.every(r => r.allowed)).toBe(true)
             // Second occurrence must see the entry added by the first.
             expect(results[0]!.remaining - results[1]!.remaining).toBe(1)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek reports a fresh identifier without consuming quota', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            const now = Date.now()
+            const fresh = await peek('sw-peek-fresh')
+            expect(fresh.allowed).toBe(true)
+            expect(fresh.remaining).toBe(5)
+            expect(fresh.windowEnd - fresh.windowStart).toBe(60_000)
+            expect(fresh.reset).toBe(fresh.windowEnd)
+            expect(fresh.windowStart).toBeLessThanOrEqual(now)
+            expect(fresh.windowStart).toBeGreaterThan(now - 61_000)
+            // Peeking again changes nothing.
+            expect((await peek('sw-peek-fresh')).remaining).toBe(5)
+            await steadyLimiter.check('sw-peek-fresh')
+            const afterOne = await peek('sw-peek-fresh')
+            expect(afterOne.allowed).toBe(true)
+            expect(afterOne.remaining).toBe(4)
+            expect(afterOne.windowStart).toBeGreaterThan(now - 5000)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek reports exhaustion without freeing quota', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            for (let i = 0; i < 5; i++) {
+                await steadyLimiter.check('sw-peek-full')
+            }
+            const full = await peek('sw-peek-full')
+            expect(full.allowed).toBe(false)
+            expect(full.remaining).toBe(0)
+            expect((await steadyLimiter.check('sw-peek-full')).allowed).toBe(false)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('delete resets quota and tolerates unknown identifiers', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            for (let i = 0; i < 5; i++) {
+                await steadyLimiter.check('sw-delete-me')
+            }
+            expect((await steadyLimiter.check('sw-delete-me')).allowed).toBe(false)
+            await steadyLimiter.delete!('sw-delete-me')
+            const peeked = await steadyLimiter.peek!('sw-delete-me')
+            expect(peeked.allowed).toBe(true)
+            expect(peeked.remaining).toBe(5)
+            const after = await steadyLimiter.check('sw-delete-me')
+            expect(after.allowed).toBe(true)
+            expect(after.remaining).toBe(4)
+            await expect(steadyLimiter.delete!('sw-never-seen')).resolves.toBeUndefined()
             await steadyLimiter.destroy?.()
         })
     })

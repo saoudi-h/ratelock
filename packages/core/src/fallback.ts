@@ -58,11 +58,46 @@ export function withFallback<T extends BaseResult>(
         }
     }
 
+    const handlePeek = async (id: string): Promise<T> => {
+        try {
+            return await limiter.peek!(id)
+        } catch (err) {
+            switch (policy) {
+                case 'allow':
+                    return { allowed: true, ...defaults } as T
+                case 'deny':
+                    return { allowed: false, ...defaults } as T
+                case 'throw':
+                default:
+                    throw new RatelockError(`Rate limit peek failed for "${id}"`, {
+                        cause: err,
+                    })
+            }
+        }
+    }
+
+    const handleDelete = async (id: string): Promise<void> => {
+        try {
+            await limiter.delete!(id)
+        } catch (err) {
+            if (policy === 'throw') {
+                throw new RatelockError(`Rate limit delete failed for "${id}"`, {
+                    cause: err,
+                })
+            }
+            // 'allow'/'deny': the fallback already decided the failure posture;
+            // a failed delete resolves instead of throwing.
+        }
+    }
+
     return {
         check: handle,
         checkBatch: handleBatch,
         async destroy() {
             await limiter.destroy?.()
         },
+        ...(limiter.peek ? { peek: handlePeek } : {}),
+        ...(limiter.delete ? { delete: handleDelete } : {}),
+        ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }
 }

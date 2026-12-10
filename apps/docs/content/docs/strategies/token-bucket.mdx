@@ -65,14 +65,14 @@ if (!result.allowed) {
 
 **Pros:**
 
-- Natural burst support
-- Smooth traffic shaping
-- Predictable refill behavior
+- Bursts up to `capacity` are admitted immediately
+- Refills continuously, and denials report `refillTime` — the wait for the next token
+- No aligned windows to game at boundaries
 
 **Cons:**
 
 - Requires understanding of token bucket semantics
-- Burst capacity can be confusing for users
+- A drained bucket denies until one full token refills, which takes minutes at low `refillRate`
 
 ## When to Use
 

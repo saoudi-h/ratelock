@@ -1,24 +1,33 @@
 import { TABLE, buildKey, buildResult, parseTokenRow } from './shared'
 
+// The refill clock is the database server (`clock_timestamp()`), matching
+// Redis `TIME`: a skewed application clock cannot distort refill rates.
 export function createPostgresCheck(
     sql: any,
     prefix: string,
     capacity: number,
     refillRate: number
 ) {
+    // Expire once the bucket would have refilled completely (see redis-common).
+    const ttlSeconds = Math.ceil(capacity / refillRate)
+
     return async function check(id: string) {
         const key = buildKey(prefix, id)
-        const now = Date.now() / 1000
-
-        const rows = await sql`
-            WITH existing AS (
+        // Empty result: another transaction won the insert race and this one
+        // inserted nothing (ON CONFLICT DO NOTHING). Retry reads the winner's row.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const rows = await sql`
+            WITH clock AS (
+              SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+            ),
+            existing AS (
               SELECT key, tokens, capacity, refill_rate, last_refill,
-                (LEAST(capacity, tokens + (${now} - last_refill) * refill_rate) >= 1) as allowed
+                (LEAST(capacity, tokens + ((SELECT now_s FROM clock) - last_refill) * refill_rate) >= 1) as allowed
               FROM ${sql(TABLE)} WHERE key = ${key} FOR UPDATE
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT ${key}, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + '1 hour'::interval
+              SELECT ${key}, ${capacity} - 1, (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               WHERE NOT EXISTS (SELECT 1 FROM existing)
               ON CONFLICT (key) DO NOTHING
               RETURNING tokens, capacity, refill_rate, last_refill, true as allowed
@@ -26,9 +35,9 @@ export function createPostgresCheck(
             updates AS (
               UPDATE ${sql(TABLE)} t
               SET
-                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
-                last_refill = CASE WHEN e.allowed THEN ${now} ELSE t.last_refill END,
-                expires_at = TO_TIMESTAMP(${now}) + '1 hour'::interval
+                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                last_refill = (SELECT now_s FROM clock),
+                expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = ${key}
               RETURNING t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
@@ -36,8 +45,12 @@ export function createPostgresCheck(
             SELECT * FROM inserted UNION ALL SELECT * FROM updates
         `
 
-        const { tokens, rate, allowed } = parseTokenRow(rows[0]!)
-        return buildResult(tokens, rate, allowed)
+            if (rows[0]) {
+                const { tokens, rate, allowed } = parseTokenRow(rows[0])
+                return buildResult(tokens, rate, allowed)
+            }
+        }
+        throw new Error(`token bucket check for key ${key} returned no row after 3 attempts`)
     }
 }
 
@@ -47,6 +60,8 @@ export function createPostgresCheckBatch(
     capacity: number,
     refillRate: number
 ) {
+    const ttlSeconds = Math.ceil(capacity / refillRate)
+
     return async function checkBatch(ids: string[]) {
         if (ids.length === 0) return []
         const keys = ids.map(id => buildKey(prefix, id))
@@ -59,21 +74,23 @@ export function createPostgresCheckBatch(
             for (const id of ids) results.push(await check(id))
             return results
         }
-        const now = Date.now() / 1000
 
         const rows = await sql`
-            WITH input AS (
+            WITH clock AS (
+              SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+            ),
+            input AS (
               SELECT unnest(${keys}::text[]) AS key
             ),
             existing AS (
               SELECT t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill,
-                (LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) >= 1) as allowed
+                (LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) >= 1) as allowed
               FROM ${sql(TABLE)} t JOIN input i ON t.key = i.key
               FOR UPDATE
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT i.key, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + '1 hour'::interval
+              SELECT i.key, ${capacity} - 1, (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM input i
               WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key)
               ON CONFLICT (key) DO NOTHING
@@ -82,9 +99,9 @@ export function createPostgresCheckBatch(
             updates AS (
               UPDATE ${sql(TABLE)} t
               SET
-                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
-                last_refill = CASE WHEN e.allowed THEN ${now} ELSE t.last_refill END,
-                expires_at = TO_TIMESTAMP(${now}) + '1 hour'::interval
+                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                last_refill = (SELECT now_s FROM clock),
+                expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = e.key
               RETURNING t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
@@ -101,10 +118,51 @@ export function createPostgresCheckBatch(
             allowed: boolean | number
         }
         const rowMap = new Map<string, BatchRow>(rows.map((r: any) => [r.key, r]))
-        return keys.map(key => {
-            const r = rowMap.get(key)!
-            const { tokens, rate, allowed } = parseTokenRow(r)
-            return buildResult(tokens, rate, allowed)
-        })
+        // Keys missing here lost the insert race; resolve them via single checks.
+        const single = createPostgresCheck(sql, prefix, capacity, refillRate)
+        const results: ReturnType<typeof buildResult>[] = []
+        for (let i = 0; i < keys.length; i++) {
+            const r = rowMap.get(keys[i]!)
+            if (r) {
+                const { tokens, rate, allowed } = parseTokenRow(r)
+                results.push(buildResult(tokens, rate, allowed))
+            } else {
+                results.push(await single(ids[i]!))
+            }
+        }
+        return results
+    }
+}
+
+export function createPostgresPeek(sql: any, prefix: string, capacity: number, refillRate: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await sql`
+            WITH clock AS (
+              SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+            )
+            SELECT t.tokens, t.capacity, t.refill_rate, t.last_refill,
+                   (SELECT now_s FROM clock) AS now_s
+            FROM clock
+            LEFT JOIN ${sql(TABLE)} t ON t.key = ${key} -- ratelock-peek
+        `
+        const row = rows[0]!
+        if (row.tokens == null) {
+            return buildResult(capacity, refillRate, true)
+        }
+        const cap = Number(row.capacity)
+        const rate = Number(row.refill_rate)
+        const refilled = Math.min(
+            cap,
+            Number(row.tokens) + (Number(row.now_s) - Number(row.last_refill)) * rate
+        )
+        return buildResult(refilled, rate, refilled >= 1)
+    }
+}
+
+export function createPostgresDelete(sql: any, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await sql`DELETE FROM ${sql(TABLE)} WHERE key = ${key} -- ratelock-delete`
     }
 }

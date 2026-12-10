@@ -94,9 +94,9 @@ export function HeroSection() {
                                       mt-3 max-w-xl text-base/relaxed text-muted-foreground
                                       md:text-lg
                                     ">
-                                    TypeScript rate limiting with multiple strategies,
-                                    <br />
-                                    storage engines and resilience policies.
+                                    <code>await limiter.check(userId)</code> tells you whether to
+                                    proceed. Fixed window, sliding window, token bucket — on local
+                                    memory, Redis, Upstash, or PostgreSQL.
                                 </p>
 
                                 <HeroCtas />

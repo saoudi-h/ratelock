@@ -65,7 +65,7 @@ All limiters in the PostgreSQL engine accept these shared base options:
 
 ## Built-in Resilience Policies
 
-All limiters accept optional resilience configurations at creation time:
+All limiters accept `cache`, `retry`, `circuitBreaker`, and `fallback` at creation:
 
 ```typescript
 const limiter = await fixedWindow({
@@ -79,12 +79,7 @@ const limiter = await fixedWindow({
 })
 ```
 
-| Option           | Type                           | Description                                            |
-| ---------------- | ------------------------------ | ------------------------------------------------------ |
-| `cache`          | `CacheConfig`                  | Cache denied results in memory to reduce database load |
-| `retry`          | `RetryConfig`                  | Retry transient failures with exponential backoff      |
-| `circuitBreaker` | `CircuitBreakerConfig`         | Stop calling the database after consecutive failures   |
-| `fallback`       | `'throw' \| 'allow' \| 'deny'` | Behavior when the limiter throws                       |
+See [Resilience Policies](/docs/policies) for semantics and composition order, and [Error Handling](/docs/policies/error-handling) for what failures look like with and without these policies.
 
 ## Auto-Migrations
 

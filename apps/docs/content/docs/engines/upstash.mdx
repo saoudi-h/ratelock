@@ -183,7 +183,7 @@ The strategy-specific options are the same as the other RateLock engines:
 
 ## Built-in resilience policies
 
-Every strategy accepts the same resilience configuration:
+Every strategy accepts `cache`, `retry`, `circuitBreaker`, and `fallback` at creation:
 
 ```typescript
 const limiter = await fixedWindow({
@@ -197,15 +197,10 @@ const limiter = await fixedWindow({
 })
 ```
 
-| Option           | Description                                                                |
-| ---------------- | -------------------------------------------------------------------------- |
-| `cache`          | Cache denied results in the current isolate to reduce repeated REST calls. |
-| `retry`          | Retry transient Upstash or network failures with exponential backoff.      |
-| `circuitBreaker` | Temporarily stop calling Upstash after consecutive failures.               |
-| `fallback`       | Choose whether backend failures throw, allow, or deny.                     |
+On Upstash, `cache` holds denied results in the current isolate, which avoids
+repeated REST calls for a throttled client until the entry expires.
 
-The package also re-exports `withCache`, `withRetry`, `withCircuitBreaker`,
-and `withFallback` for standalone composition.
+See [Resilience Policies](/docs/policies) for semantics and composition order, and [Error Handling](/docs/policies/error-handling) for what failures look like with and without these policies. The package also re-exports `withCache`, `withRetry`, `withCircuitBreaker`, and `withFallback` for standalone composition.
 
 ## Batch checks and atomicity
 

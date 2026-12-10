@@ -10,17 +10,17 @@ export function createPostgresCheck(sql: any, prefix: string, windowMs: number, 
             VALUES (${key}, 1, NOW(), NOW() + ${interval}::interval)
             ON CONFLICT (key) DO UPDATE SET
               window_start = CASE
-                WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                 THEN NOW() ELSE ${sql(TABLE)}.window_start
               END,
               count = CASE
-                WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                 THEN 1
                 WHEN ${sql(TABLE)}.count <= ${limit} THEN ${sql(TABLE)}.count + 1
                 ELSE ${sql(TABLE)}.count
               END,
               expires_at = CASE
-                WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                 THEN NOW() + ${interval}::interval
                 ELSE ${sql(TABLE)}.expires_at
               END
@@ -61,17 +61,17 @@ export function createPostgresCheckBatch(
               FROM input
               ON CONFLICT (key) DO UPDATE SET
                 window_start = CASE
-                  WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                  WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                   THEN NOW() ELSE ${sql(TABLE)}.window_start
                 END,
                 count = CASE
-                  WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                  WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                   THEN 1
                   WHEN ${sql(TABLE)}.count <= ${limit} THEN ${sql(TABLE)}.count + 1
                   ELSE ${sql(TABLE)}.count
                 END,
                 expires_at = CASE
-                  WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                  WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                   THEN NOW() + ${interval}::interval
                   ELSE ${sql(TABLE)}.expires_at
                 END
@@ -85,5 +85,36 @@ export function createPostgresCheckBatch(
             const { count, windowStartMs } = parseIndividualRow(rowMap.get(key)!)
             return buildResult(count, windowStartMs, windowMs, limit)
         })
+    }
+}
+
+export function createPostgresPeek(sql: any, prefix: string, windowMs: number, limit: number) {
+    return async function peek(id: string) {
+        const key = buildKey(prefix, id)
+        const rows = await sql`
+            SELECT t.count, t.window_start,
+                   (extract(epoch from NOW()) * 1000)::bigint as now_ms
+            FROM (SELECT NOW() AS now_ts) c
+            LEFT JOIN ${sql(TABLE)} t ON t.key = ${key} -- ratelock-peek
+        `
+        const row = rows[0]!
+        const nowMs = Number(row.now_ms)
+        const fresh = { allowed: true, remaining: limit, reset: nowMs + windowMs }
+        if (row.count == null || row.window_start == null) return fresh
+        const windowStartMs = new Date(row.window_start).getTime()
+        if (windowStartMs + windowMs <= nowMs) return fresh
+        const count = Number(row.count)
+        return {
+            allowed: count < limit,
+            remaining: Math.max(0, limit - count),
+            reset: windowStartMs + windowMs,
+        }
+    }
+}
+
+export function createPostgresDelete(sql: any, prefix: string) {
+    return async function del(id: string): Promise<void> {
+        const key = buildKey(prefix, id)
+        await sql`DELETE FROM ${sql(TABLE)} WHERE key = ${key} -- ratelock-delete`
     }
 }

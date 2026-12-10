@@ -6,7 +6,7 @@ import {
 } from '@ratelock/test-utils'
 import pg from 'pg'
 import postgres from 'postgres'
-import { afterAll, beforeAll, describe } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { fixedWindow, individualFixedWindow, slidingWindow, tokenBucket } from '../src'
 
@@ -46,6 +46,37 @@ describe('@ratelock/postgres - Integration', () => {
                     skipMigrations: false,
                 })
                 return limiter
+            })
+
+            it('admits exactly `limit` of many concurrent checks on one key', async () => {
+                const limiter = await slidingWindow({
+                    limit: 10,
+                    windowMs: 60_000,
+                    sql,
+                    prefix: 'pgjs-concurrency',
+                    skipMigrations: false,
+                })
+                const results = await Promise.all(
+                    Array.from({ length: 50 }, () => limiter.check('hot-key'))
+                )
+                expect(results.filter(r => r.allowed)).toHaveLength(10)
+                await limiter.destroy?.()
+            })
+
+            it('admits exactly `limit` across concurrent batches on one key', async () => {
+                const limiter = await slidingWindow({
+                    limit: 10,
+                    windowMs: 60_000,
+                    sql,
+                    prefix: 'pgjs-concurrency',
+                    skipMigrations: false,
+                })
+                const batches = await Promise.all(
+                    Array.from({ length: 10 }, () => limiter.checkBatch(['hot-batch-key']))
+                )
+                const allowed = batches.flat().filter(r => r.allowed)
+                expect(allowed).toHaveLength(10)
+                await limiter.destroy?.()
             })
         })
 
@@ -106,6 +137,37 @@ describe('@ratelock/postgres - Integration', () => {
                     skipMigrations: true,
                 })
                 return limiter
+            })
+
+            it('admits exactly `limit` of many concurrent checks on one key', async () => {
+                const limiter = await slidingWindow({
+                    limit: 10,
+                    windowMs: 60_000,
+                    pool,
+                    prefix: 'pgpool-concurrency',
+                    skipMigrations: true,
+                })
+                const results = await Promise.all(
+                    Array.from({ length: 50 }, () => limiter.check('hot-key'))
+                )
+                expect(results.filter(r => r.allowed)).toHaveLength(10)
+                await limiter.destroy?.()
+            })
+
+            it('admits exactly `limit` across concurrent batches on one key', async () => {
+                const limiter = await slidingWindow({
+                    limit: 10,
+                    windowMs: 60_000,
+                    pool,
+                    prefix: 'pgpool-concurrency',
+                    skipMigrations: true,
+                })
+                const batches = await Promise.all(
+                    Array.from({ length: 10 }, () => limiter.checkBatch(['hot-batch-key']))
+                )
+                const allowed = batches.flat().filter(r => r.allowed)
+                expect(allowed).toHaveLength(10)
+                await limiter.destroy?.()
             })
         })
 

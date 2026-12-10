@@ -83,5 +83,10 @@ export function withCircuitBreaker<T>(
         async destroy() {
             await limiter.destroy?.()
         },
+        // peek/delete bypass the breaker: they are operator reads/writes, not
+        // request-path load, and must stay usable while the breaker is open.
+        ...(limiter.peek ? { peek: (id: string) => limiter.peek!(id) } : {}),
+        ...(limiter.delete ? { delete: (id: string) => limiter.delete!(id) } : {}),
+        ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }
 }

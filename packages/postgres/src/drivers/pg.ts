@@ -19,6 +19,31 @@ export function pgDriver(pool: any): PgDriver {
             })
             return result.rows as T[]
         },
+        async transaction<T>(work: (driver: PgDriver) => Promise<T>): Promise<T> {
+            const client = typeof pool.connect === 'function' ? await pool.connect() : pool
+            const bound: PgDriver = {
+                async query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]> {
+                    const result = await client.query({
+                        name: sqlName(sql),
+                        text: sql,
+                        values: params as any[],
+                    })
+                    return result.rows as T[]
+                },
+                async end() {},
+            }
+            try {
+                await client.query('BEGIN')
+                const result = await work(bound)
+                await client.query('COMMIT')
+                return result
+            } catch (err) {
+                await client.query('ROLLBACK').catch(() => {})
+                throw err
+            } finally {
+                if (client !== pool) client.release()
+            }
+        },
         end() {
             return pool.end()
         },

@@ -31,6 +31,27 @@ const LUA = `
   return {allowed, current + (allowed == 1 and 1 or 0), remaining, ttl, oldest_ts, now}
 `
 
+const LUA_PEEK = `
+  -- ratelock-peek
+  local key = KEYS[1]
+  local window = tonumber(ARGV[1])
+  local limit = tonumber(ARGV[2])
+
+  local time = redis.call('TIME')
+  local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+  local count = redis.call('ZCARD', key)
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local oldest_ts = now - window
+  if oldest[2] then oldest_ts = tonumber(oldest[2]) end
+  local allowed = count < limit and 1 or 0
+  local remaining = math.max(0, limit - count)
+  return {allowed, count, remaining, 0, oldest_ts, now}
+`
+
+const LUA_DELETE = `redis.call('DEL', KEYS[1])`
+
 export async function createSlidingWindow<
     Config extends SlidingWindowOptions & RedisLimiterOptions,
 >(config: Config, connect: ConnectionFactory<Config>): Promise<Limiter<SlidingWindowResult>> {
@@ -39,6 +60,8 @@ export async function createSlidingWindow<
     let uidCounter = 0
     const { client, disconnect } = await connect(config)
     const script = createScriptRunner(client, LUA)
+    const peekScript = createScriptRunner(client, LUA_PEEK)
+    const deleteScript = createScriptRunner(client, LUA_DELETE)
 
     const limiter: Limiter<SlidingWindowResult> = {
         async check(id: string): Promise<SlidingWindowResult> {
@@ -47,14 +70,19 @@ export async function createSlidingWindow<
                 args: [windowMs.toString(), limit.toString(), (uidCounter++).toString(36)],
             })
             const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
-            const now = Number(result[5])
+            const windowStart = Number(result[4])
+
+            // windowEnd/reset are when the oldest entry leaves the window
+            // (windowStart + windowMs), not the key TTL: allowed checks
+            // refresh the key TTL without moving the oldest entry.
+            const windowEnd = windowStart + windowMs
 
             return {
                 allowed: Number(result[0]) === 1,
                 remaining: Number(result[2]),
-                reset: now + Number(result[3]),
-                windowStart: Number(result[4]),
-                windowEnd: now + Number(result[3]),
+                reset: windowEnd,
+                windowStart,
+                windowEnd,
             }
         },
 
@@ -68,16 +96,37 @@ export async function createSlidingWindow<
 
             return results.map(raw => {
                 const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
-                const now = Number(result[5])
-                const ttl = Number(result[3])
+                const windowStart = Number(result[4])
+                const windowEnd = windowStart + windowMs
                 return {
                     allowed: Number(result[0]) === 1,
                     remaining: Number(result[2]),
-                    reset: now + ttl,
-                    windowStart: Number(result[4]),
-                    windowEnd: now + ttl,
+                    reset: windowEnd,
+                    windowStart,
+                    windowEnd,
                 }
             })
+        },
+
+        async peek(id: string): Promise<SlidingWindowResult> {
+            const raw = await peekScript.execute({
+                keys: [`${prefix}:${id}`],
+                args: [windowMs.toString(), limit.toString()],
+            })
+            const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
+            const windowStart = Number(result[4])
+            const windowEnd = windowStart + windowMs
+            return {
+                allowed: Number(result[0]) === 1,
+                remaining: Number(result[2]),
+                reset: windowEnd,
+                windowStart,
+                windowEnd,
+            }
+        },
+
+        async delete(id: string): Promise<void> {
+            await deleteScript.execute({ keys: [`${prefix}:${id}`], args: [] })
         },
 
         async destroy() {
