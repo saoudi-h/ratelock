@@ -24,9 +24,9 @@ const STATS: Stat[] = [
         desc: 'Memory, Redis, Upstash Redis, PostgreSQL',
     },
     {
-        value: 'Atomic',
-        label: 'Operations',
-        desc: 'Concurrency-safe updates with consistent rate limit enforcement.',
+        value: '1.15M',
+        label: 'Local checks/sec',
+        desc: 'Token Bucket median on diverse keys. See the Benchmarks page.',
     },
     {
         value: 'Built-in',
