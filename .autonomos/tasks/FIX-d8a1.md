@@ -1,0 +1,1 @@
+- [x] **[FIX-d8a1]** Tranche 2 audit : sliding Postgres atomique (C1), TTL token bucket dérivé (M4), horloge serveur Postgres (M1), cleanup borné (M2), transactions de migration (C4), shouldRetry + page Error handling (M5) `Priority: 🔴` `Complexity: M` — suite de 2026-12-10-AUDIT-01
