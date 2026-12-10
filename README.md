@@ -2,6 +2,9 @@
 
 > Rate limiting for Node.js, Bun, and Edge runtimes. Four strategies, four storage engines, one `check()` call.
 
+[![npm version](https://img.shields.io/npm/v/@ratelock%2Flocal)](https://www.npmjs.com/package/@ratelock/local)
+[![npm downloads](https://img.shields.io/npm/dm/@ratelock%2Flocal)](https://www.npmjs.com/package/@ratelock/local)
+
 [![Build Status](https://img.shields.io/github/actions/workflow/status/saoudi-h/ratelock/release.yml?branch=main&label=build)](https://github.com/saoudi-h/ratelock/actions)
 [![License](https://img.shields.io/github/license/saoudi-h/ratelock)](https://github.com/saoudi-h/ratelock/blob/main/LICENSE)
 [![npm version](https://img.shields.io/npm/v/@ratelock/local.svg)](https://www.npmjs.com/package/@ratelock/local)
