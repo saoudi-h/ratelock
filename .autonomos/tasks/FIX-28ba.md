@@ -1,0 +1,1 @@
+- [x] **[FIX-28ba]** Tranche 1 audit : corrections faciles à fort impact (visibilité externe, robots.txt, homepage npm, token-bucket Postgres C2/C3, refillTime local, validation entiers) `Priority: 🔴` `Complexity: S` — suite dans le worklog 2026-12-10-AUDIT-01
