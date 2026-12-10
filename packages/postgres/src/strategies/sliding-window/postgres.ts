@@ -107,22 +107,28 @@ ORDER BY i.ord
 export function createPostgresCheck(sql: any, prefix: string, windowMs: number, limit: number) {
     return async function check(id: string) {
         const key = buildKey(prefix, id)
-        const nowMs = Date.now()
-        const cutoffMs = nowMs - windowMs
-        const expiresAtMs = nowMs + windowMs * 2
-        const rows: LogRow[] = await SQL_CHECK(sql, key, cutoffMs, nowMs, expiresAtMs, limit)
-        const row = rows[0]!
-        const allowed = isAllowed(row.allowed)
-        const remaining = Number(row.remaining)
-        const oldestTs = Number(row.oldest_ts_ms)
-        return buildResult(
-            limit - remaining - (allowed ? 1 : 0),
-            oldestTs,
-            Number(row.now_ms),
-            windowMs,
-            limit,
-            allowed
-        )
+        // Serialize count+insert per key inside a transaction: concurrent
+        // READ COMMITTED statements would otherwise both read count < limit
+        // from the same snapshot and both insert.
+        return sql.begin(async (tx: any) => {
+            await tx`SELECT pg_advisory_xact_lock(hashtext(${key}))`
+            const nowMs = Date.now()
+            const cutoffMs = nowMs - windowMs
+            const expiresAtMs = nowMs + windowMs * 2
+            const rows: LogRow[] = await SQL_CHECK(tx, key, cutoffMs, nowMs, expiresAtMs, limit)
+            const row = rows[0]!
+            const allowed = isAllowed(row.allowed)
+            const remaining = Number(row.remaining)
+            const oldestTs = Number(row.oldest_ts_ms)
+            return buildResult(
+                limit - remaining - (allowed ? 1 : 0),
+                oldestTs,
+                Number(row.now_ms),
+                windowMs,
+                limit,
+                allowed
+            )
+        })
     }
 }
 
@@ -144,29 +150,35 @@ export function createPostgresCheckBatch(
             for (const id of ids) results.push(await check(id))
             return results
         }
-        const nowMs = Date.now()
-        const cutoffMs = nowMs - windowMs
-        const expiresAtMs = nowMs + windowMs * 2
-        const rows: (LogRow & { ord: number })[] = await SQL_CHECK_BATCH(
-            sql,
-            keys,
-            cutoffMs,
-            nowMs,
-            expiresAtMs,
-            limit
-        )
-        return rows.map(row => {
-            const allowed = isAllowed(row.allowed)
-            const remaining = Number(row.remaining)
-            const oldestTs = Number(row.oldest_ts_ms)
-            return buildResult(
-                limit - remaining - (allowed ? 1 : 0),
-                oldestTs,
-                Number(row.now_ms),
-                windowMs,
-                limit,
-                allowed
+        return sql.begin(async (tx: any) => {
+            // Lock in sorted key order so concurrent batches cannot deadlock.
+            for (const k of [...new Set(keys)].sort()) {
+                await tx`SELECT pg_advisory_xact_lock(hashtext(${k}))`
+            }
+            const nowMs = Date.now()
+            const cutoffMs = nowMs - windowMs
+            const expiresAtMs = nowMs + windowMs * 2
+            const rows: (LogRow & { ord: number })[] = await SQL_CHECK_BATCH(
+                tx,
+                keys,
+                cutoffMs,
+                nowMs,
+                expiresAtMs,
+                limit
             )
+            return rows.map(row => {
+                const allowed = isAllowed(row.allowed)
+                const remaining = Number(row.remaining)
+                const oldestTs = Number(row.oldest_ts_ms)
+                return buildResult(
+                    limit - remaining - (allowed ? 1 : 0),
+                    oldestTs,
+                    Number(row.now_ms),
+                    windowMs,
+                    limit,
+                    allowed
+                )
+            })
         })
     }
 }

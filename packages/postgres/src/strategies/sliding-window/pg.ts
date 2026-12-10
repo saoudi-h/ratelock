@@ -112,25 +112,41 @@ FROM input i
 ORDER BY i.ord
 `
 
+const LOCK_SQL = 'SELECT pg_advisory_xact_lock(hashtext($1))'
+
 export function createPgCheck(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
     return async function check(id: string) {
         const key = buildKey(prefix, id)
-        const nowMs = Date.now()
-        const cutoffMs = nowMs - windowMs
-        const expiresAtMs = nowMs + windowMs * 2
-        const rows = await drv.query<LogRow>(SQL_CHECK, [key, cutoffMs, nowMs, expiresAtMs, limit])
-        const row = rows[0]!
-        const allowed = isAllowed(row.allowed)
-        const remaining = Number(row.remaining)
-        const oldestTs = Number(row.oldest_ts_ms)
-        return buildResult(
-            limit - remaining - (allowed ? 1 : 0),
-            oldestTs,
-            Number(row.now_ms),
-            windowMs,
-            limit,
-            allowed
-        )
+        const run = async (q: PgDriver) => {
+            // Serialize count+insert per key: concurrent READ COMMITTED statements
+            // would otherwise both read count < limit from the same snapshot.
+            // Falls back to a plain query (no serialization) for custom drivers
+            // without transaction support.
+            await q.query(LOCK_SQL, [key])
+            const nowMs = Date.now()
+            const cutoffMs = nowMs - windowMs
+            const expiresAtMs = nowMs + windowMs * 2
+            const rows = await q.query<LogRow>(SQL_CHECK, [
+                key,
+                cutoffMs,
+                nowMs,
+                expiresAtMs,
+                limit,
+            ])
+            const row = rows[0]!
+            const allowed = isAllowed(row.allowed)
+            const remaining = Number(row.remaining)
+            const oldestTs = Number(row.oldest_ts_ms)
+            return buildResult(
+                limit - remaining - (allowed ? 1 : 0),
+                oldestTs,
+                Number(row.now_ms),
+                windowMs,
+                limit,
+                allowed
+            )
+        }
+        return drv.transaction ? drv.transaction(run) : run(drv)
     }
 }
 
@@ -147,29 +163,36 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
             for (const id of ids) results.push(await check(id))
             return results
         }
-        const nowMs = Date.now()
-        const cutoffMs = nowMs - windowMs
-        const expiresAtMs = nowMs + windowMs * 2
-        const rows = await drv.query<LogRow & { ord: number }>(SQL_CHECK_BATCH, [
-            keys,
-            cutoffMs,
-            nowMs,
-            expiresAtMs,
-            limit,
-        ])
-        // rows are ordered by ord, so they map 1:1 to ids
-        return rows.map(row => {
-            const allowed = isAllowed(row.allowed)
-            const remaining = Number(row.remaining)
-            const oldestTs = Number(row.oldest_ts_ms)
-            return buildResult(
-                limit - remaining - (allowed ? 1 : 0),
-                oldestTs,
-                Number(row.now_ms),
-                windowMs,
+        const run = async (q: PgDriver) => {
+            // Lock in sorted key order so concurrent batches cannot deadlock.
+            for (const k of [...new Set(keys)].sort()) {
+                await q.query(LOCK_SQL, [k])
+            }
+            const nowMs = Date.now()
+            const cutoffMs = nowMs - windowMs
+            const expiresAtMs = nowMs + windowMs * 2
+            const rows = await q.query<LogRow & { ord: number }>(SQL_CHECK_BATCH, [
+                keys,
+                cutoffMs,
+                nowMs,
+                expiresAtMs,
                 limit,
-                allowed
-            )
-        })
+            ])
+            // rows are ordered by ord, so they map 1:1 to ids
+            return rows.map(row => {
+                const allowed = isAllowed(row.allowed)
+                const remaining = Number(row.remaining)
+                const oldestTs = Number(row.oldest_ts_ms)
+                return buildResult(
+                    limit - remaining - (allowed ? 1 : 0),
+                    oldestTs,
+                    Number(row.now_ms),
+                    windowMs,
+                    limit,
+                    allowed
+                )
+            })
+        }
+        return drv.transaction ? drv.transaction(run) : run(drv)
     }
 }

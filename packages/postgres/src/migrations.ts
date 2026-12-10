@@ -7,8 +7,7 @@ export async function runMigrations(
     options?: { unlogged?: boolean }
 ): Promise<void> {
     const tablePrefix = options?.unlogged ? 'UNLOGGED TABLE' : 'TABLE'
-    await driver.query('BEGIN')
-    try {
+    const runAll = async (driver: PgDriver): Promise<void> => {
         await driver.query(`CREATE SCHEMA IF NOT EXISTS ${SCHEMA}`)
 
         await driver.query(`
@@ -112,9 +111,8 @@ export async function runMigrations(
         ON ${SCHEMA}.individual_fixed_window (expires_at)
         WHERE expires_at IS NOT NULL
       `)
-        await driver.query('COMMIT')
-    } catch (err) {
-        await driver.query('ROLLBACK')
-        throw err
     }
+
+    if (driver.transaction) return driver.transaction(runAll)
+    return runAll(driver)
 }

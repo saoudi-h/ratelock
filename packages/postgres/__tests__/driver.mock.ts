@@ -11,6 +11,10 @@ export class MockPgDriver implements PgDriver {
         return this.tables.get(name)!
     }
 
+    async transaction<T>(work: (driver: PgDriver) => Promise<T>): Promise<T> {
+        return work(this)
+    }
+
     async query<T = Row>(sql: string, params?: unknown[]): Promise<T[]> {
         const normalized = sql.replace(/\s+/g, ' ').trim()
 
