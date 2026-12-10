@@ -1,14 +1,20 @@
 import type { PgDriver } from '../../drivers/types'
 import { TABLE, buildKey, buildResult, parseTokenRow } from './shared'
 
-const sqlCheck = `WITH existing AS (
+// The refill clock is the database server (`clock_timestamp()`), matching
+// Redis `TIME`: a skewed application clock cannot distort refill rates.
+// Params: $1 key, $2 capacity, $3 refillRate, $4 ttlSeconds.
+const sqlCheck = `WITH clock AS (
+                   SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+                 ),
+                 existing AS (
                    SELECT key, tokens, capacity, refill_rate, last_refill,
-                     (LEAST(capacity, tokens + ($2 - last_refill) * refill_rate) >= 1) as allowed
+                     (LEAST(capacity, tokens + ((SELECT now_s FROM clock) - last_refill) * refill_rate) >= 1) as allowed
                    FROM ${TABLE} WHERE key = $1 FOR UPDATE
                  ),
                  inserted AS (
                    INSERT INTO ${TABLE} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-                   SELECT $1, $3 - 1, $2, $3, $4, TO_TIMESTAMP($2) + ($5::int * interval '1 second')
+                   SELECT $1, $2 - 1, (SELECT now_s FROM clock), $2, $3, TO_TIMESTAMP((SELECT now_s FROM clock)) + ($4::int * interval '1 second')
                    WHERE NOT EXISTS (SELECT 1 FROM existing)
                    ON CONFLICT (key) DO NOTHING
                    RETURNING tokens, capacity, refill_rate, last_refill, true as allowed
@@ -16,27 +22,31 @@ const sqlCheck = `WITH existing AS (
                  updates AS (
                    UPDATE ${TABLE} t
                    SET
-                     tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) END,
-                     last_refill = $2,
-                     expires_at = TO_TIMESTAMP($2) + ($5::int * interval '1 second')
+                     tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                     last_refill = (SELECT now_s FROM clock),
+                     expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + ($4::int * interval '1 second')
                    FROM existing e
                    WHERE t.key = $1
                    RETURNING t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
                  )
                  SELECT * FROM inserted UNION ALL SELECT * FROM updates`
 
-const sqlCheckBatch = `WITH input AS (
+// Params: $1 keys, $2 capacity, $3 refillRate, $4 ttlSeconds.
+const sqlCheckBatch = `WITH clock AS (
+                   SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+                 ),
+                 input AS (
                    SELECT unnest($1::text[]) AS key
                  ),
                  existing AS (
                    SELECT t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill,
-                     (LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) >= 1) as allowed
+                     (LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) >= 1) as allowed
                    FROM ${TABLE} t JOIN input i ON t.key = i.key
                    FOR UPDATE
                  ),
                  inserted AS (
                    INSERT INTO ${TABLE} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-                   SELECT i.key, $3 - 1, $2, $3, $4, TO_TIMESTAMP($2) + ($5::int * interval '1 second')
+                   SELECT i.key, $2 - 1, (SELECT now_s FROM clock), $2, $3, TO_TIMESTAMP((SELECT now_s FROM clock)) + ($4::int * interval '1 second')
                    FROM input i
                    WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key)
                    ON CONFLICT (key) DO NOTHING
@@ -45,9 +55,9 @@ const sqlCheckBatch = `WITH input AS (
                  updates AS (
                    UPDATE ${TABLE} t
                    SET
-                     tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) END,
-                     last_refill = $2,
-                     expires_at = TO_TIMESTAMP($2) + ($5::int * interval '1 second')
+                     tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                     last_refill = (SELECT now_s FROM clock),
+                     expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + ($4::int * interval '1 second')
                    FROM existing e
                    WHERE t.key = e.key
                    RETURNING t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
@@ -62,14 +72,13 @@ export function createPgCheck(drv: PgDriver, prefix: string, capacity: number, r
         // Empty result: another transaction won the insert race and this one
         // inserted nothing (ON CONFLICT DO NOTHING). Retry reads the winner's row.
         for (let attempt = 0; attempt < 3; attempt++) {
-            const now = Date.now() / 1000
             const rows = await drv.query<{
                 tokens: number
                 capacity: number
                 refill_rate: number
                 last_refill: number
                 allowed: boolean | number
-            }>(sqlCheck, [key, now, capacity, refillRate, ttlSeconds])
+            }>(sqlCheck, [key, capacity, refillRate, ttlSeconds])
             if (rows[0]) {
                 const { tokens, rate, allowed } = parseTokenRow(rows[0])
                 return buildResult(tokens, rate, allowed)
@@ -99,7 +108,6 @@ export function createPgCheckBatch(
             for (const id of ids) results.push(await check(id))
             return results
         }
-        const now = Date.now() / 1000
         const rows = await drv.query<{
             key: string
             tokens: number
@@ -107,7 +115,7 @@ export function createPgCheckBatch(
             refill_rate: number
             last_refill: number
             allowed: boolean | number
-        }>(sqlCheckBatch, [keys, now, capacity, refillRate, ttlSeconds])
+        }>(sqlCheckBatch, [keys, capacity, refillRate, ttlSeconds])
         const rowMap = new Map(rows.map(r => [r.key, parseTokenRow(r)]))
         // Keys missing here lost the insert race; resolve them via single checks.
         const single = createPgCheck(drv, prefix, capacity, refillRate)

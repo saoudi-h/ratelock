@@ -199,8 +199,8 @@ export class MockPgDriver implements PgDriver {
             })
         }
         if (sql.includes('token_bucket')) {
-            const capacity = params[2] as number
-            const refillRate = params[3] as number
+            const capacity = params[1] as number
+            const refillRate = params[2] as number
             return keys.flatMap(key => {
                 const res = this.tokenBucketUpsert(key, capacity, refillRate)
                 return res.map(r => ({ ...r, key }))
@@ -224,8 +224,8 @@ export class MockPgDriver implements PgDriver {
             return this.fixedWindowUpsert(key, windowMs)
         }
         if (sql.includes('token_bucket')) {
-            const capacity = params[2] as number
-            const refillRate = params[3] as number
+            const capacity = params[1] as number
+            const refillRate = params[2] as number
             return this.tokenBucketUpsert(key, capacity, refillRate)
         }
 

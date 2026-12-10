@@ -1,5 +1,7 @@
 import { TABLE, buildKey, buildResult, parseTokenRow } from './shared'
 
+// The refill clock is the database server (`clock_timestamp()`), matching
+// Redis `TIME`: a skewed application clock cannot distort refill rates.
 export function createPostgresCheck(
     sql: any,
     prefix: string,
@@ -14,17 +16,18 @@ export function createPostgresCheck(
         // Empty result: another transaction won the insert race and this one
         // inserted nothing (ON CONFLICT DO NOTHING). Retry reads the winner's row.
         for (let attempt = 0; attempt < 3; attempt++) {
-            const now = Date.now() / 1000
-
             const rows = await sql`
-            WITH existing AS (
+            WITH clock AS (
+              SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+            ),
+            existing AS (
               SELECT key, tokens, capacity, refill_rate, last_refill,
-                (LEAST(capacity, tokens + (${now} - last_refill) * refill_rate) >= 1) as allowed
+                (LEAST(capacity, tokens + ((SELECT now_s FROM clock) - last_refill) * refill_rate) >= 1) as allowed
               FROM ${sql(TABLE)} WHERE key = ${key} FOR UPDATE
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT ${key}, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
+              SELECT ${key}, ${capacity} - 1, (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               WHERE NOT EXISTS (SELECT 1 FROM existing)
               ON CONFLICT (key) DO NOTHING
               RETURNING tokens, capacity, refill_rate, last_refill, true as allowed
@@ -32,9 +35,9 @@ export function createPostgresCheck(
             updates AS (
               UPDATE ${sql(TABLE)} t
               SET
-                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
-                last_refill = ${now},
-                expires_at = TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
+                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                last_refill = (SELECT now_s FROM clock),
+                expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = ${key}
               RETURNING t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
@@ -71,21 +74,23 @@ export function createPostgresCheckBatch(
             for (const id of ids) results.push(await check(id))
             return results
         }
-        const now = Date.now() / 1000
 
         const rows = await sql`
-            WITH input AS (
+            WITH clock AS (
+              SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
+            ),
+            input AS (
               SELECT unnest(${keys}::text[]) AS key
             ),
             existing AS (
               SELECT t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill,
-                (LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) >= 1) as allowed
+                (LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) >= 1) as allowed
               FROM ${sql(TABLE)} t JOIN input i ON t.key = i.key
               FOR UPDATE
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT i.key, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
+              SELECT i.key, ${capacity} - 1, (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM input i
               WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key)
               ON CONFLICT (key) DO NOTHING
@@ -94,9 +99,9 @@ export function createPostgresCheckBatch(
             updates AS (
               UPDATE ${sql(TABLE)} t
               SET
-                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
-                last_refill = ${now},
-                expires_at = TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
+                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                last_refill = (SELECT now_s FROM clock),
+                expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = e.key
               RETURNING t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
