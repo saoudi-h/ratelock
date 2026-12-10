@@ -10,17 +10,17 @@ export function createPostgresCheck(sql: any, prefix: string, windowMs: number, 
             VALUES (${key}, 1, NOW(), NOW() + ${interval}::interval)
             ON CONFLICT (key) DO UPDATE SET
               window_start = CASE
-                WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                 THEN NOW() ELSE ${sql(TABLE)}.window_start
               END,
               count = CASE
-                WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                 THEN 1
                 WHEN ${sql(TABLE)}.count <= ${limit} THEN ${sql(TABLE)}.count + 1
                 ELSE ${sql(TABLE)}.count
               END,
               expires_at = CASE
-                WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                 THEN NOW() + ${interval}::interval
                 ELSE ${sql(TABLE)}.expires_at
               END
@@ -61,17 +61,17 @@ export function createPostgresCheckBatch(
               FROM input
               ON CONFLICT (key) DO UPDATE SET
                 window_start = CASE
-                  WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                  WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                   THEN NOW() ELSE ${sql(TABLE)}.window_start
                 END,
                 count = CASE
-                  WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                  WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                   THEN 1
                   WHEN ${sql(TABLE)}.count <= ${limit} THEN ${sql(TABLE)}.count + 1
                   ELSE ${sql(TABLE)}.count
                 END,
                 expires_at = CASE
-                  WHEN ${sql(TABLE)}.window_start < NOW() - ${interval}::interval
+                  WHEN ${sql(TABLE)}.window_start <= NOW() - ${interval}::interval
                   THEN NOW() + ${interval}::interval
                   ELSE ${sql(TABLE)}.expires_at
                 END

@@ -90,14 +90,18 @@ export class MockPgDriver implements PgDriver {
         const table = this.getTable('sliding_window_log')
         const entries: Row[] = []
         for (const row of table.values()) {
-            if ((row.key as string) === key && (row.ts as number) >= cutoffMs) {
+            if ((row.key as string) === key && (row.ts as number) > cutoffMs) {
                 entries.push(row)
             }
         }
         const count = entries.length
-        const oldestTs =
-            entries.length > 0 ? Math.min(...entries.map(r => r.ts as number)) : cutoffMs
         const allowed = count < limit
+        const oldestTs =
+            entries.length > 0
+                ? Math.min(...entries.map(r => r.ts as number))
+                : allowed
+                  ? nowMs
+                  : cutoffMs
         if (allowed) {
             const newId = this.nextId++
             table.set(`${key}:${newId}`, { key, ts: nowMs, expires_at: expiresAtMs })
@@ -125,14 +129,18 @@ export class MockPgDriver implements PgDriver {
         return keys.map((key, ord) => {
             const entries: Row[] = []
             for (const row of table.values()) {
-                if ((row.key as string) === key && (row.ts as number) >= cutoffMs) {
+                if ((row.key as string) === key && (row.ts as number) > cutoffMs) {
                     entries.push(row)
                 }
             }
             const count = entries.length
-            const oldestTs =
-                entries.length > 0 ? Math.min(...entries.map(r => r.ts as number)) : cutoffMs
             const allowed = count < limit
+            const oldestTs =
+                entries.length > 0
+                    ? Math.min(...entries.map(r => r.ts as number))
+                    : allowed
+                      ? nowMs
+                      : cutoffMs
             if (allowed) {
                 const newId = this.nextId++
                 table.set(`${key}:${newId}`, { key, ts: nowMs, expires_at: expiresAtMs })

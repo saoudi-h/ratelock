@@ -32,9 +32,28 @@ export function slidingWindowContract(createLimiter: SlidingWindowFactory): void
         })
 
         it('provides windowStart and windowEnd', async () => {
+            const before = Date.now()
             const r = await limiter.check('sl-user-3')
             expect(r.windowStart).toBeGreaterThan(0)
             expect(r.windowEnd).toBeGreaterThan(r.windowStart)
+            // windowEnd is exactly one window after the oldest entry, and
+            // reset is that same moment (when the oldest entry expires).
+            expect(r.windowEnd - r.windowStart).toBe(500)
+            expect(r.reset).toBe(r.windowEnd)
+            // First check on a fresh key: the oldest entry is this check.
+            expect(r.windowStart).toBeGreaterThanOrEqual(before)
+            expect(r.windowStart).toBeLessThanOrEqual(Date.now())
+        })
+
+        it('windowStart stays at the oldest entry across later checks', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const first = await steadyLimiter.check('sw-oldest')
+            await new Promise(resolve => setTimeout(resolve, 250))
+            const second = await steadyLimiter.check('sw-oldest')
+            expect(second.windowStart).toBe(first.windowStart)
+            expect(second.windowEnd - second.windowStart).toBe(60_000)
+            expect(second.reset).toBe(second.windowEnd)
+            await steadyLimiter.destroy?.()
         })
 
         it('isolates different identifiers', async () => {

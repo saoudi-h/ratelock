@@ -5,17 +5,17 @@ const sqlCheck = `INSERT INTO ${TABLE} (key, count, window_start, expires_at)
              VALUES ($1, 1, NOW(), NOW() + $2::interval)
              ON CONFLICT (key) DO UPDATE SET
                window_start = CASE
-                 WHEN ${TABLE}.window_start < NOW() - $2::interval
+                 WHEN ${TABLE}.window_start <= NOW() - $2::interval
                  THEN NOW() ELSE ${TABLE}.window_start
                END,
                count = CASE
-                 WHEN ${TABLE}.window_start < NOW() - $2::interval
+                 WHEN ${TABLE}.window_start <= NOW() - $2::interval
                  THEN 1
                  WHEN ${TABLE}.count <= $3 THEN ${TABLE}.count + 1
                  ELSE ${TABLE}.count
                END,
                expires_at = CASE
-                 WHEN ${TABLE}.window_start < NOW() - $2::interval
+                 WHEN ${TABLE}.window_start <= NOW() - $2::interval
                  THEN NOW() + $2::interval
                  ELSE ${TABLE}.expires_at
                END
@@ -30,17 +30,17 @@ const sqlCheckBatch = `WITH input AS (
                    FROM input
                    ON CONFLICT (key) DO UPDATE SET
                      window_start = CASE
-                       WHEN ${TABLE}.window_start < NOW() - $2::interval
+                       WHEN ${TABLE}.window_start <= NOW() - $2::interval
                        THEN NOW() ELSE ${TABLE}.window_start
                      END,
                      count = CASE
-                       WHEN ${TABLE}.window_start < NOW() - $2::interval
+                       WHEN ${TABLE}.window_start <= NOW() - $2::interval
                        THEN 1
                        WHEN ${TABLE}.count <= $3 THEN ${TABLE}.count + 1
                        ELSE ${TABLE}.count
                      END,
                      expires_at = CASE
-                       WHEN ${TABLE}.window_start < NOW() - $2::interval
+                       WHEN ${TABLE}.window_start <= NOW() - $2::interval
                        THEN NOW() + $2::interval
                        ELSE ${TABLE}.expires_at
                      END

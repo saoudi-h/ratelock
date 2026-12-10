@@ -47,14 +47,19 @@ export async function createSlidingWindow<
                 args: [windowMs.toString(), limit.toString(), (uidCounter++).toString(36)],
             })
             const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
-            const now = Number(result[5])
+            const windowStart = Number(result[4])
+
+            // windowEnd/reset are when the oldest entry leaves the window
+            // (windowStart + windowMs), not the key TTL: allowed checks
+            // refresh the key TTL without moving the oldest entry.
+            const windowEnd = windowStart + windowMs
 
             return {
                 allowed: Number(result[0]) === 1,
                 remaining: Number(result[2]),
-                reset: now + Number(result[3]),
-                windowStart: Number(result[4]),
-                windowEnd: now + Number(result[3]),
+                reset: windowEnd,
+                windowStart,
+                windowEnd,
             }
         },
 
@@ -68,14 +73,14 @@ export async function createSlidingWindow<
 
             return results.map(raw => {
                 const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
-                const now = Number(result[5])
-                const ttl = Number(result[3])
+                const windowStart = Number(result[4])
+                const windowEnd = windowStart + windowMs
                 return {
                     allowed: Number(result[0]) === 1,
                     remaining: Number(result[2]),
-                    reset: now + ttl,
-                    windowStart: Number(result[4]),
-                    windowEnd: now + ttl,
+                    reset: windowEnd,
+                    windowStart,
+                    windowEnd,
                 }
             })
         },

@@ -29,11 +29,11 @@ WITH clock AS (
 remain AS (
   SELECT count(*)::int AS cnt
   FROM ${sql(TABLE)}
-  WHERE key = ${key} AND ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
+  WHERE key = ${key} AND ts > (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
 ),
 oldest AS (
   SELECT ts FROM ${sql(TABLE)}
-  WHERE key = ${key} AND ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
+  WHERE key = ${key} AND ts > (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
   ORDER BY ts ASC
   LIMIT 1
 ),
@@ -49,7 +49,10 @@ SELECT
     - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 1 ELSE 0 END))::int AS remaining,
   COALESCE(
     (extract(epoch FROM (SELECT ts FROM oldest)) * 1000)::bigint,
-    (extract(epoch FROM ((SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond'))) * 1000)::bigint
+    CASE WHEN EXISTS (SELECT 1 FROM ins)
+      THEN (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint
+      ELSE (extract(epoch FROM ((SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond'))) * 1000)::bigint
+    END
   )::bigint AS oldest_ts_ms,
   (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
 `
@@ -66,14 +69,14 @@ remain AS (
   SELECT i.ord, count(*)::int AS cnt
   FROM input i
   LEFT JOIN ${sql(TABLE)} s
-    ON s.key = i.key AND s.ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
+    ON s.key = i.key AND s.ts > (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
   GROUP BY i.ord
 ),
 oldest AS (
   SELECT i.ord, min(extract(epoch FROM s.ts) * 1000)::bigint AS oldest_ts_ms
   FROM input i
   LEFT JOIN ${sql(TABLE)} s
-    ON s.key = i.key AND s.ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
+    ON s.key = i.key AND s.ts > (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
   GROUP BY i.ord
 ),
 ins AS (
@@ -90,7 +93,10 @@ SELECT
     - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN 1 ELSE 0 END))::int AS remaining,
   COALESCE(
     (SELECT oldest_ts_ms FROM oldest o WHERE o.ord = i.ord),
-    (extract(epoch FROM ((SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond'))) * 1000)::bigint
+    CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key)
+      THEN (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint
+      ELSE (extract(epoch FROM ((SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond'))) * 1000)::bigint
+    END
   )::bigint AS oldest_ts_ms,
   (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
 FROM input i

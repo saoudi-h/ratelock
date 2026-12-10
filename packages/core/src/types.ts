@@ -31,11 +31,18 @@ export type FixedWindowResult = BaseResult & {
 export type SlidingWindowResult = BaseResult & {
     /** Number of requests remaining in the current window. */
     remaining: number
-    /** Epoch timestamp (ms) when the oldest entry expires. */
+    /**
+     * Epoch timestamp (ms) when the oldest entry expires and a slot frees up.
+     * Equal to `windowEnd`.
+     */
     reset: number
-    /** Epoch timestamp (ms) of the start of the current window. */
+    /**
+     * Epoch timestamp (ms) of the oldest entry still in the window, or
+     * `now - windowMs` when the window is empty. An entry at exactly
+     * `now - windowMs` is outside the window.
+     */
     windowStart: number
-    /** Epoch timestamp (ms) of the end of the current window. */
+    /** Epoch timestamp (ms) of `windowStart + windowMs`. */
     windowEnd: number
 }
 
