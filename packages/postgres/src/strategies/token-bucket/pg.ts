@@ -17,7 +17,7 @@ const sqlCheck = `WITH existing AS (
                    UPDATE ${TABLE} t
                    SET
                      tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) END,
-                     last_refill = CASE WHEN e.allowed THEN $2 ELSE t.last_refill END,
+                     last_refill = $2,
                      expires_at = TO_TIMESTAMP($2) + '1 hour'::interval
                    FROM existing e
                    WHERE t.key = $1
@@ -46,7 +46,7 @@ const sqlCheckBatch = `WITH input AS (
                    UPDATE ${TABLE} t
                    SET
                      tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ($2 - t.last_refill) * t.refill_rate) END,
-                     last_refill = CASE WHEN e.allowed THEN $2 ELSE t.last_refill END,
+                     last_refill = $2,
                      expires_at = TO_TIMESTAMP($2) + '1 hour'::interval
                    FROM existing e
                    WHERE t.key = e.key
@@ -57,16 +57,23 @@ const sqlCheckBatch = `WITH input AS (
 export function createPgCheck(drv: PgDriver, prefix: string, capacity: number, refillRate: number) {
     return async function check(id: string) {
         const key = buildKey(prefix, id)
-        const now = Date.now() / 1000
-        const rows = await drv.query<{
-            tokens: number
-            capacity: number
-            refill_rate: number
-            last_refill: number
-            allowed: boolean | number
-        }>(sqlCheck, [key, now, capacity, refillRate])
-        const { tokens, rate, allowed } = parseTokenRow(rows[0]!)
-        return buildResult(tokens, rate, allowed)
+        // Empty result: another transaction won the insert race and this one
+        // inserted nothing (ON CONFLICT DO NOTHING). Retry reads the winner's row.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const now = Date.now() / 1000
+            const rows = await drv.query<{
+                tokens: number
+                capacity: number
+                refill_rate: number
+                last_refill: number
+                allowed: boolean | number
+            }>(sqlCheck, [key, now, capacity, refillRate])
+            if (rows[0]) {
+                const { tokens, rate, allowed } = parseTokenRow(rows[0])
+                return buildResult(tokens, rate, allowed)
+            }
+        }
+        throw new Error(`token bucket check for key ${key} returned no row after 3 attempts`)
     }
 }
 
@@ -98,9 +105,17 @@ export function createPgCheckBatch(
             allowed: boolean | number
         }>(sqlCheckBatch, [keys, now, capacity, refillRate])
         const rowMap = new Map(rows.map(r => [r.key, parseTokenRow(r)]))
-        return keys.map(key => {
-            const { tokens, rate, allowed } = rowMap.get(key)!
-            return buildResult(tokens, rate, allowed)
-        })
+        // Keys missing here lost the insert race; resolve them via single checks.
+        const single = createPgCheck(drv, prefix, capacity, refillRate)
+        const results: ReturnType<typeof buildResult>[] = []
+        for (let i = 0; i < keys.length; i++) {
+            const parsed = rowMap.get(keys[i]!)
+            if (parsed) {
+                results.push(buildResult(parsed.tokens, parsed.rate, parsed.allowed))
+            } else {
+                results.push(await single(ids[i]!))
+            }
+        }
+        return results
     }
 }

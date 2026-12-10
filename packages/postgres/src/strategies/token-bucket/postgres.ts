@@ -8,9 +8,12 @@ export function createPostgresCheck(
 ) {
     return async function check(id: string) {
         const key = buildKey(prefix, id)
-        const now = Date.now() / 1000
+        // Empty result: another transaction won the insert race and this one
+        // inserted nothing (ON CONFLICT DO NOTHING). Retry reads the winner's row.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const now = Date.now() / 1000
 
-        const rows = await sql`
+            const rows = await sql`
             WITH existing AS (
               SELECT key, tokens, capacity, refill_rate, last_refill,
                 (LEAST(capacity, tokens + (${now} - last_refill) * refill_rate) >= 1) as allowed
@@ -27,7 +30,7 @@ export function createPostgresCheck(
               UPDATE ${sql(TABLE)} t
               SET
                 tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
-                last_refill = CASE WHEN e.allowed THEN ${now} ELSE t.last_refill END,
+                last_refill = ${now},
                 expires_at = TO_TIMESTAMP(${now}) + '1 hour'::interval
               FROM existing e
               WHERE t.key = ${key}
@@ -36,8 +39,12 @@ export function createPostgresCheck(
             SELECT * FROM inserted UNION ALL SELECT * FROM updates
         `
 
-        const { tokens, rate, allowed } = parseTokenRow(rows[0]!)
-        return buildResult(tokens, rate, allowed)
+            if (rows[0]) {
+                const { tokens, rate, allowed } = parseTokenRow(rows[0])
+                return buildResult(tokens, rate, allowed)
+            }
+        }
+        throw new Error(`token bucket check for key ${key} returned no row after 3 attempts`)
     }
 }
 
@@ -83,7 +90,7 @@ export function createPostgresCheckBatch(
               UPDATE ${sql(TABLE)} t
               SET
                 tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
-                last_refill = CASE WHEN e.allowed THEN ${now} ELSE t.last_refill END,
+                last_refill = ${now},
                 expires_at = TO_TIMESTAMP(${now}) + '1 hour'::interval
               FROM existing e
               WHERE t.key = e.key
@@ -101,10 +108,18 @@ export function createPostgresCheckBatch(
             allowed: boolean | number
         }
         const rowMap = new Map<string, BatchRow>(rows.map((r: any) => [r.key, r]))
-        return keys.map(key => {
-            const r = rowMap.get(key)!
-            const { tokens, rate, allowed } = parseTokenRow(r)
-            return buildResult(tokens, rate, allowed)
-        })
+        // Keys missing here lost the insert race; resolve them via single checks.
+        const single = createPostgresCheck(sql, prefix, capacity, refillRate)
+        const results: ReturnType<typeof buildResult>[] = []
+        for (let i = 0; i < keys.length; i++) {
+            const r = rowMap.get(keys[i]!)
+            if (r) {
+                const { tokens, rate, allowed } = parseTokenRow(r)
+                results.push(buildResult(tokens, rate, allowed))
+            } else {
+                results.push(await single(ids[i]!))
+            }
+        }
+        return results
     }
 }

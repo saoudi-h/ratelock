@@ -151,7 +151,7 @@ export class MockPgDriver implements PgDriver {
             const allowed = refilled >= 1
 
             const tokens = allowed ? refilled - 1 : refilled
-            const last_refill = allowed ? now : (existing.last_refill as number)
+            const last_refill = now
 
             table.set(key, { ...existing, tokens, last_refill })
             return [

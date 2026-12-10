@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 type TokenBucketFactory = (opts: TokenBucketOptions) => Promise<Limiter<TokenBucketResult>>
 
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
 export function tokenBucketContract(createLimiter: TokenBucketFactory): void {
     describe('TokenBucket strategy', () => {
         let limiter: Limiter<TokenBucketResult>
@@ -55,6 +57,33 @@ export function tokenBucketContract(createLimiter: TokenBucketFactory): void {
             expect(results.every(r => r.allowed)).toBe(true)
             // Second occurrence consumes from the bucket state left by the first.
             expect(results[1]!.tokens).toBeLessThan(results[0]!.tokens)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('does not refill twice after a denial', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 2, refillRate: 1 })
+            expect((await steadyLimiter.check('tb-refill')).allowed).toBe(true)
+            expect((await steadyLimiter.check('tb-refill')).allowed).toBe(true)
+            await sleep(550)
+            expect((await steadyLimiter.check('tb-refill')).allowed).toBe(false)
+            // ~0.75s after the drain a double-counted refill would exceed 1 token.
+            await sleep(200)
+            expect((await steadyLimiter.check('tb-refill')).allowed).toBe(false)
+            // ~1.2s after the drain the bucket holds a full token again.
+            await sleep(450)
+            expect((await steadyLimiter.check('tb-refill')).allowed).toBe(true)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('reports refillTime from the refilled token count after a denial', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 1, refillRate: 1 })
+            expect((await steadyLimiter.check('tb-refill-time')).allowed).toBe(true)
+            await sleep(500)
+            const denied = await steadyLimiter.check('tb-refill-time')
+            expect(denied.allowed).toBe(false)
+            // Half a token refilled at 1 token/s: ~500ms left, not the full second.
+            expect(denied.refillTime).toBeGreaterThan(0)
+            expect(denied.refillTime).toBeLessThanOrEqual(600)
             await steadyLimiter.destroy?.()
         })
     })

@@ -82,9 +82,9 @@ export async function tokenBucket(
 
             return {
                 allowed: false,
-                remaining: Math.floor(bucket.tokens),
-                tokens: Math.floor(bucket.tokens),
-                refillTime: Math.ceil(((1 - bucket.tokens) / refillRate) * 1000),
+                remaining: Math.floor(refilled),
+                tokens: Math.floor(refilled),
+                refillTime: Math.ceil(((1 - refilled) / refillRate) * 1000),
             }
         },
 
