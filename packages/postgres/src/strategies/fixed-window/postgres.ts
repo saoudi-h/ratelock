@@ -1,21 +1,26 @@
-import { TABLE, buildKey, computeNextWindowStartMs, parseBatchRow, parseRow } from './shared'
+import { TABLE, buildKey, parseBatchRow, parseRow } from './shared'
+
+// Next epoch-aligned window start, computed on the database server clock
+// (`date_bin` from the epoch origin mirrors floor(now / windowMs) * windowMs
+// in JS, matching the other engines).
+const NEXT_WINDOW_START = (windowMs: number, sql: any) =>
+    sql`date_bin(${windowMs}::double precision * interval '1 millisecond', clock_timestamp(), TIMESTAMPTZ 'epoch') + (${windowMs}::double precision * interval '1 millisecond')`
 
 export function createPostgresCheck(sql: any, prefix: string, windowMs: number, limit: number) {
     return async function check(id: string) {
         const key = buildKey(prefix, id)
-        const nextWindowStartMs = computeNextWindowStartMs(windowMs)
 
         const rows = await sql`
             INSERT INTO ${sql(TABLE)} (key, count, expires_at)
-            VALUES (${key}, 1, to_timestamp(${nextWindowStartMs} / 1000.0))
+            VALUES (${key}, 1, ${NEXT_WINDOW_START(windowMs, sql)})
             ON CONFLICT (key) DO UPDATE SET
               count = CASE
-                WHEN ${sql(TABLE)}.expires_at <= NOW() THEN 1
+                WHEN ${sql(TABLE)}.expires_at <= clock_timestamp() THEN 1
                 WHEN ${sql(TABLE)}.count <= ${limit} THEN ${sql(TABLE)}.count + 1
                 ELSE ${sql(TABLE)}.count
               END,
               expires_at = CASE
-                WHEN ${sql(TABLE)}.expires_at <= NOW() THEN to_timestamp(${nextWindowStartMs} / 1000.0)
+                WHEN ${sql(TABLE)}.expires_at <= clock_timestamp() THEN ${NEXT_WINDOW_START(windowMs, sql)}
                 ELSE ${sql(TABLE)}.expires_at
               END
             RETURNING count, (extract(epoch from expires_at) * 1000)::bigint as reset_ms
@@ -48,7 +53,6 @@ export function createPostgresCheckBatch(
             for (const id of ids) results.push(await check(id))
             return results
         }
-        const nextWindowStartMs = computeNextWindowStartMs(windowMs)
 
         const rows = await sql`
             WITH input AS (
@@ -56,16 +60,16 @@ export function createPostgresCheckBatch(
             ),
             upserts AS (
               INSERT INTO ${sql(TABLE)} (key, count, expires_at)
-              SELECT key, 1, to_timestamp(${nextWindowStartMs} / 1000.0)
+              SELECT key, 1, ${NEXT_WINDOW_START(windowMs, sql)}
               FROM input
               ON CONFLICT (key) DO UPDATE SET
                 count = CASE
-                  WHEN ${sql(TABLE)}.expires_at <= NOW() THEN 1
+                  WHEN ${sql(TABLE)}.expires_at <= clock_timestamp() THEN 1
                   WHEN ${sql(TABLE)}.count <= ${limit} THEN ${sql(TABLE)}.count + 1
                   ELSE ${sql(TABLE)}.count
                 END,
                 expires_at = CASE
-                  WHEN ${sql(TABLE)}.expires_at <= NOW() THEN to_timestamp(${nextWindowStartMs} / 1000.0)
+                  WHEN ${sql(TABLE)}.expires_at <= clock_timestamp() THEN ${NEXT_WINDOW_START(windowMs, sql)}
                   ELSE ${sql(TABLE)}.expires_at
                 END
               RETURNING key, count, (extract(epoch from expires_at) * 1000)::bigint as reset_ms
