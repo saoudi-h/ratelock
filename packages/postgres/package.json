@@ -12,7 +12,7 @@
         "sliding-window",
         "token-bucket"
     ],
-    "homepage": "https://github.com/saoudi-h/ratelock",
+    "homepage": "https://ratelock-docs.vercel.app",
     "bugs": {
         "url": "https://github.com/saoudi-h/ratelock/issues"
     },
