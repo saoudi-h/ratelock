@@ -29,40 +29,44 @@ function isAllowed(v: unknown): boolean {
  *   3. ZADD (conditional INSERT if count < limit).
  *   4. ZRANGE 0 0 WITHSCORES (oldest timestamp) — returned for windowStart.
  *
+ * The window clock is the database server (`clock_timestamp()`), matching
+ * Redis `TIME`: a skewed application clock cannot shift window boundaries.
+ *
  * Parameters:
  *   $1 = key
- *   $2 = cutoff epoch ms (now - windowMs)
- *   $3 = now epoch ms
- *   $4 = expires-at epoch ms (now + windowMs * 2)
- *   $5 = limit
+ *   $2 = windowMs
+ *   $3 = limit
  */
 const SQL_CHECK = `
-WITH remain AS (
+WITH clock AS (
+  SELECT clock_timestamp() AS now_ts
+),
+remain AS (
   SELECT count(*)::int AS cnt
   FROM ${TABLE}
-  WHERE key = $1 AND ts >= to_timestamp($2 / 1000.0)
+  WHERE key = $1 AND ts >= (SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond')
 ),
 oldest AS (
   SELECT ts FROM ${TABLE}
-  WHERE key = $1 AND ts >= to_timestamp($2 / 1000.0)
+  WHERE key = $1 AND ts >= (SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond')
   ORDER BY ts ASC
   LIMIT 1
 ),
 ins AS (
   INSERT INTO ${TABLE} (key, ts, expires_at)
-  SELECT $1, to_timestamp($3 / 1000.0), to_timestamp($4 / 1000.0)
-  WHERE (SELECT cnt FROM remain) < $5
+  SELECT $1, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + ($2::double precision * interval '1 millisecond') * 2
+  WHERE (SELECT cnt FROM remain) < $3
   RETURNING 1
 )
 SELECT
   EXISTS (SELECT 1 FROM ins) AS allowed,
-  GREATEST(0, $5 - (SELECT cnt FROM remain)
+  GREATEST(0, $3 - (SELECT cnt FROM remain)
     - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 1 ELSE 0 END))::int AS remaining,
   COALESCE(
     (extract(epoch FROM (SELECT ts FROM oldest)) * 1000)::bigint,
-    $2::bigint
+    (extract(epoch FROM ((SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond'))) * 1000)::bigint
   )::bigint AS oldest_ts_ms,
-  $3::bigint AS now_ms
+  (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
 `
 
 /**
@@ -74,40 +78,43 @@ SELECT
  * perfect ordering of (key, ts) within each per-key range scan.
  */
 const SQL_CHECK_BATCH = `
-WITH input AS (
+WITH clock AS (
+  SELECT clock_timestamp() AS now_ts
+),
+input AS (
   SELECT * FROM unnest($1::text[]) WITH ORDINALITY AS t(key, ord)
 ),
 remain AS (
   SELECT i.ord, count(*)::int AS cnt
   FROM input i
   LEFT JOIN ${TABLE} s
-    ON s.key = i.key AND s.ts >= to_timestamp($2 / 1000.0)
+    ON s.key = i.key AND s.ts >= (SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond')
   GROUP BY i.ord
 ),
 oldest AS (
   SELECT i.ord, min(extract(epoch FROM s.ts) * 1000)::bigint AS oldest_ts_ms
   FROM input i
   LEFT JOIN ${TABLE} s
-    ON s.key = i.key AND s.ts >= to_timestamp($2 / 1000.0)
+    ON s.key = i.key AND s.ts >= (SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond')
   GROUP BY i.ord
 ),
 ins AS (
   INSERT INTO ${TABLE} (key, ts, expires_at)
-  SELECT i.key, to_timestamp($3 / 1000.0), to_timestamp($4 / 1000.0)
+  SELECT i.key, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + ($2::double precision * interval '1 millisecond') * 2
   FROM input i
-  WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) < $5
+  WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) < $3
   RETURNING key
 )
 SELECT
   i.ord,
   EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) AS allowed,
-  GREATEST(0, $5 - COALESCE((SELECT cnt FROM remain r WHERE r.ord = i.ord), 0)
+  GREATEST(0, $3 - COALESCE((SELECT cnt FROM remain r WHERE r.ord = i.ord), 0)
     - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN 1 ELSE 0 END))::int AS remaining,
   COALESCE(
     (SELECT oldest_ts_ms FROM oldest o WHERE o.ord = i.ord),
-    $2::bigint
+    (extract(epoch FROM ((SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond'))) * 1000)::bigint
   )::bigint AS oldest_ts_ms,
-  $3::bigint AS now_ms
+  (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
 FROM input i
 ORDER BY i.ord
 `
@@ -123,16 +130,7 @@ export function createPgCheck(drv: PgDriver, prefix: string, windowMs: number, l
             // Falls back to a plain query (no serialization) for custom drivers
             // without transaction support.
             await q.query(LOCK_SQL, [key])
-            const nowMs = Date.now()
-            const cutoffMs = nowMs - windowMs
-            const expiresAtMs = nowMs + windowMs * 2
-            const rows = await q.query<LogRow>(SQL_CHECK, [
-                key,
-                cutoffMs,
-                nowMs,
-                expiresAtMs,
-                limit,
-            ])
+            const rows = await q.query<LogRow>(SQL_CHECK, [key, windowMs, limit])
             const row = rows[0]!
             const allowed = isAllowed(row.allowed)
             const remaining = Number(row.remaining)
@@ -168,14 +166,9 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
             for (const k of [...new Set(keys)].sort()) {
                 await q.query(LOCK_SQL, [k])
             }
-            const nowMs = Date.now()
-            const cutoffMs = nowMs - windowMs
-            const expiresAtMs = nowMs + windowMs * 2
             const rows = await q.query<LogRow & { ord: number }>(SQL_CHECK_BATCH, [
                 keys,
-                cutoffMs,
-                nowMs,
-                expiresAtMs,
+                windowMs,
                 limit,
             ])
             // rows are ordered by ord, so they map 1:1 to ids

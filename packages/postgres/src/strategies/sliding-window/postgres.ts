@@ -19,30 +19,27 @@ function isAllowed(v: unknown): boolean {
  * value is sent as a parameter automatically by the driver).
  *
  * Semantics are identical to pg.ts: count in-window entries, conditional
- * INSERT, return oldest timestamp + whether the INSERT happened.
+ * INSERT, return oldest timestamp + whether the INSERT happened. The window
+ * clock is the database server (`clock_timestamp()`), matching Redis `TIME`.
  */
-const SQL_CHECK = (
-    sql: any,
-    key: string,
-    cutoffMs: number,
-    nowMs: number,
-    expiresAtMs: number,
-    limit: number
-) => sql`
-WITH remain AS (
+const SQL_CHECK = (sql: any, key: string, windowMs: number, limit: number) => sql`
+WITH clock AS (
+  SELECT clock_timestamp() AS now_ts
+),
+remain AS (
   SELECT count(*)::int AS cnt
   FROM ${sql(TABLE)}
-  WHERE key = ${key} AND ts >= to_timestamp(${cutoffMs} / 1000.0)
+  WHERE key = ${key} AND ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
 ),
 oldest AS (
   SELECT ts FROM ${sql(TABLE)}
-  WHERE key = ${key} AND ts >= to_timestamp(${cutoffMs} / 1000.0)
+  WHERE key = ${key} AND ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
   ORDER BY ts ASC
   LIMIT 1
 ),
 ins AS (
   INSERT INTO ${sql(TABLE)} (key, ts, expires_at)
-  SELECT ${key}, to_timestamp(${nowMs} / 1000.0), to_timestamp(${expiresAtMs} / 1000.0)
+  SELECT ${key}, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + (${windowMs}::double precision * interval '1 millisecond') * 2
   WHERE (SELECT cnt FROM remain) < ${limit}
   RETURNING 1
 )
@@ -52,40 +49,36 @@ SELECT
     - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 1 ELSE 0 END))::int AS remaining,
   COALESCE(
     (extract(epoch FROM (SELECT ts FROM oldest)) * 1000)::bigint,
-    ${cutoffMs}::bigint
+    (extract(epoch FROM ((SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond'))) * 1000)::bigint
   )::bigint AS oldest_ts_ms,
-  ${nowMs}::bigint AS now_ms
+  (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
 `
 
 /** Batch variant: one round-trip for N ids via unnest with ordinality. */
-const SQL_CHECK_BATCH = (
-    sql: any,
-    keys: string[],
-    cutoffMs: number,
-    nowMs: number,
-    expiresAtMs: number,
-    limit: number
-) => sql`
-WITH input AS (
+const SQL_CHECK_BATCH = (sql: any, keys: string[], windowMs: number, limit: number) => sql`
+WITH clock AS (
+  SELECT clock_timestamp() AS now_ts
+),
+input AS (
   SELECT * FROM unnest(${keys}::text[]) WITH ORDINALITY AS t(key, ord)
 ),
 remain AS (
   SELECT i.ord, count(*)::int AS cnt
   FROM input i
   LEFT JOIN ${sql(TABLE)} s
-    ON s.key = i.key AND s.ts >= to_timestamp(${cutoffMs} / 1000.0)
+    ON s.key = i.key AND s.ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
   GROUP BY i.ord
 ),
 oldest AS (
   SELECT i.ord, min(extract(epoch FROM s.ts) * 1000)::bigint AS oldest_ts_ms
   FROM input i
   LEFT JOIN ${sql(TABLE)} s
-    ON s.key = i.key AND s.ts >= to_timestamp(${cutoffMs} / 1000.0)
+    ON s.key = i.key AND s.ts >= (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
   GROUP BY i.ord
 ),
 ins AS (
   INSERT INTO ${sql(TABLE)} (key, ts, expires_at)
-  SELECT i.key, to_timestamp(${nowMs} / 1000.0), to_timestamp(${expiresAtMs} / 1000.0)
+  SELECT i.key, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + (${windowMs}::double precision * interval '1 millisecond') * 2
   FROM input i
   WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) < ${limit}
   RETURNING key
@@ -97,9 +90,9 @@ SELECT
     - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN 1 ELSE 0 END))::int AS remaining,
   COALESCE(
     (SELECT oldest_ts_ms FROM oldest o WHERE o.ord = i.ord),
-    ${cutoffMs}::bigint
+    (extract(epoch FROM ((SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond'))) * 1000)::bigint
   )::bigint AS oldest_ts_ms,
-  ${nowMs}::bigint AS now_ms
+  (extract(epoch FROM (SELECT now_ts FROM clock)) * 1000)::bigint AS now_ms
 FROM input i
 ORDER BY i.ord
 `
@@ -112,10 +105,7 @@ export function createPostgresCheck(sql: any, prefix: string, windowMs: number, 
         // from the same snapshot and both insert.
         return sql.begin(async (tx: any) => {
             await tx`SELECT pg_advisory_xact_lock(hashtext(${key}))`
-            const nowMs = Date.now()
-            const cutoffMs = nowMs - windowMs
-            const expiresAtMs = nowMs + windowMs * 2
-            const rows: LogRow[] = await SQL_CHECK(tx, key, cutoffMs, nowMs, expiresAtMs, limit)
+            const rows: LogRow[] = await SQL_CHECK(tx, key, windowMs, limit)
             const row = rows[0]!
             const allowed = isAllowed(row.allowed)
             const remaining = Number(row.remaining)
@@ -155,15 +145,10 @@ export function createPostgresCheckBatch(
             for (const k of [...new Set(keys)].sort()) {
                 await tx`SELECT pg_advisory_xact_lock(hashtext(${k}))`
             }
-            const nowMs = Date.now()
-            const cutoffMs = nowMs - windowMs
-            const expiresAtMs = nowMs + windowMs * 2
             const rows: (LogRow & { ord: number })[] = await SQL_CHECK_BATCH(
                 tx,
                 keys,
-                cutoffMs,
-                nowMs,
-                expiresAtMs,
+                windowMs,
                 limit
             )
             return rows.map(row => {

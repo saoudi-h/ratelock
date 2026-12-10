@@ -31,15 +31,15 @@ export class MockPgDriver implements PgDriver {
 
         // Log-based sliding window: single-key check (CTE with remain + oldest + ins).
         if (
-            normalized.includes('WITH remain AS') &&
+            normalized.includes('remain AS') &&
             normalized.includes('sliding_window') &&
-            !normalized.includes('WITH input AS')
+            !normalized.includes('input AS')
         ) {
             return this.handleSlidingLogCheck(normalized, params ?? []) as T[]
         }
 
         // Log-based sliding window: batch check via unnest WITH ORDINALITY.
-        if (normalized.includes('WITH input AS') && normalized.includes('sliding_window')) {
+        if (normalized.includes('input AS') && normalized.includes('sliding_window')) {
             return this.handleSlidingLogBatch(normalized, params ?? []) as T[]
         }
 
@@ -78,13 +78,14 @@ export class MockPgDriver implements PgDriver {
         return []
     }
 
-    /** Log-based check: params = [key, cutoffMs, nowMs, expiresAtMs, limit] */
+    /** Log-based check: params = [key, windowMs, limit] (server clock simulated with Date.now()) */
     private handleSlidingLogCheck(_sql: string, params: unknown[]): Row[] {
         const key = params[0] as string
-        const cutoffMs = params[1] as number
-        const nowMs = params[2] as number
-        const expiresAtMs = params[3] as number
-        const limit = params[4] as number
+        const windowMs = params[1] as number
+        const nowMs = Date.now()
+        const cutoffMs = nowMs - windowMs
+        const expiresAtMs = nowMs + windowMs * 2
+        const limit = params[2] as number
 
         const table = this.getTable('sliding_window_log')
         const entries: Row[] = []
@@ -111,13 +112,14 @@ export class MockPgDriver implements PgDriver {
         ]
     }
 
-    /** Log-based batch: params = [keys[], cutoffMs, nowMs, expiresAtMs, limit] */
+    /** Log-based batch: params = [keys[], windowMs, limit] (server clock simulated with Date.now()) */
     private handleSlidingLogBatch(_sql: string, params: unknown[]): Row[] {
         const keys = params[0] as string[]
-        const cutoffMs = params[1] as number
-        const nowMs = params[2] as number
-        const expiresAtMs = params[3] as number
-        const limit = params[4] as number
+        const windowMs = params[1] as number
+        const nowMs = Date.now()
+        const cutoffMs = nowMs - windowMs
+        const expiresAtMs = nowMs + windowMs * 2
+        const limit = params[2] as number
 
         const table = this.getTable('sliding_window_log')
         return keys.map((key, ord) => {
