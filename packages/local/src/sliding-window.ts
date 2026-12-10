@@ -1,6 +1,7 @@
 import type { Limiter, SlidingWindowOptions, SlidingWindowResult } from '@ratelock/core'
 import {
     validateSlidingWindowOptions,
+    withCache,
     withCircuitBreaker,
     withFallback,
     withRetry,
@@ -80,6 +81,7 @@ export async function slidingWindow(
         },
     }
 
+    if (config.cache) limiter = withCache(limiter, config.cache)
     if (config.retry) limiter = withRetry(limiter, config.retry)
     if (config.circuitBreaker) limiter = withCircuitBreaker(limiter, config.circuitBreaker)
     if (config.fallback) limiter = withFallback(limiter, config.fallback)

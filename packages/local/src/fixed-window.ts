@@ -1,6 +1,7 @@
 import type { FixedWindowOptions, FixedWindowResult, Limiter } from '@ratelock/core'
 import {
     validateFixedWindowOptions,
+    withCache,
     withCircuitBreaker,
     withFallback,
     withRetry,
@@ -79,6 +80,7 @@ export async function fixedWindow(
         },
     }
 
+    if (config.cache) limiter = withCache(limiter, config.cache)
     if (config.retry) limiter = withRetry(limiter, config.retry)
     if (config.circuitBreaker) limiter = withCircuitBreaker(limiter, config.circuitBreaker)
     if (config.fallback) limiter = withFallback(limiter, config.fallback)

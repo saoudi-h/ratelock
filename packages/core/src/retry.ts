@@ -55,5 +55,6 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
         async destroy() {
             await limiter.destroy?.()
         },
+        ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }
 }

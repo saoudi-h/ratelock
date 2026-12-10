@@ -83,5 +83,6 @@ export function withCircuitBreaker<T>(
         async destroy() {
             await limiter.destroy?.()
         },
+        ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }
 }

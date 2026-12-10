@@ -1,6 +1,7 @@
 import type { Limiter, TokenBucketOptions, TokenBucketResult } from '@ratelock/core'
 import {
     validateTokenBucketOptions,
+    withCache,
     withCircuitBreaker,
     withFallback,
     withRetry,
@@ -96,6 +97,7 @@ export async function tokenBucket(
         },
     }
 
+    if (config.cache) limiter = withCache(limiter, config.cache)
     if (config.retry) limiter = withRetry(limiter, config.retry)
     if (config.circuitBreaker) limiter = withCircuitBreaker(limiter, config.circuitBreaker)
     if (config.fallback) limiter = withFallback(limiter, config.fallback)

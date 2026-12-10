@@ -64,5 +64,6 @@ export function withFallback<T extends BaseResult>(
         async destroy() {
             await limiter.destroy?.()
         },
+        ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }
 }

@@ -1,4 +1,4 @@
-import type { CircuitBreakerConfig, FallbackPolicy, RetryConfig } from '@ratelock/core'
+import type { CacheConfig, CircuitBreakerConfig, FallbackPolicy, RetryConfig } from '@ratelock/core'
 
 /** Base configuration options for all in-memory Local rate limiters. */
 export type LocalLimiterBaseConfig = {
@@ -9,6 +9,8 @@ export type LocalLimiterBaseConfig = {
      * @default 100000
      */
     maxSize?: number
+    /** Built-in cache policy configuration for denied results. */
+    cache?: CacheConfig
     /** Built-in retry policy configuration for transient errors. */
     retry?: RetryConfig
     /** Built-in circuit breaker configuration. */
@@ -16,4 +18,4 @@ export type LocalLimiterBaseConfig = {
     /** Built-in fallback policy behavior when the check fails. */
     fallback?: FallbackPolicy
 }
-export type { CircuitBreakerConfig, FallbackPolicy, RetryConfig }
+export type { CacheConfig, CircuitBreakerConfig, FallbackPolicy, RetryConfig }
