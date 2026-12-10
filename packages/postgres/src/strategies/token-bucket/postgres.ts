@@ -6,6 +6,9 @@ export function createPostgresCheck(
     capacity: number,
     refillRate: number
 ) {
+    // Expire once the bucket would have refilled completely (see redis-common).
+    const ttlSeconds = Math.ceil(capacity / refillRate)
+
     return async function check(id: string) {
         const key = buildKey(prefix, id)
         // Empty result: another transaction won the insert race and this one
@@ -21,7 +24,7 @@ export function createPostgresCheck(
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT ${key}, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + '1 hour'::interval
+              SELECT ${key}, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
               WHERE NOT EXISTS (SELECT 1 FROM existing)
               ON CONFLICT (key) DO NOTHING
               RETURNING tokens, capacity, refill_rate, last_refill, true as allowed
@@ -31,7 +34,7 @@ export function createPostgresCheck(
               SET
                 tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
                 last_refill = ${now},
-                expires_at = TO_TIMESTAMP(${now}) + '1 hour'::interval
+                expires_at = TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = ${key}
               RETURNING t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
@@ -54,6 +57,8 @@ export function createPostgresCheckBatch(
     capacity: number,
     refillRate: number
 ) {
+    const ttlSeconds = Math.ceil(capacity / refillRate)
+
     return async function checkBatch(ids: string[]) {
         if (ids.length === 0) return []
         const keys = ids.map(id => buildKey(prefix, id))
@@ -80,7 +85,7 @@ export function createPostgresCheckBatch(
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT i.key, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + '1 hour'::interval
+              SELECT i.key, ${capacity} - 1, ${now}, ${capacity}, ${refillRate}, TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
               FROM input i
               WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key)
               ON CONFLICT (key) DO NOTHING
@@ -91,7 +96,7 @@ export function createPostgresCheckBatch(
               SET
                 tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + (${now} - t.last_refill) * t.refill_rate) END,
                 last_refill = ${now},
-                expires_at = TO_TIMESTAMP(${now}) + '1 hour'::interval
+                expires_at = TO_TIMESTAMP(${now}) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = e.key
               RETURNING t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed

@@ -13,6 +13,7 @@ const LUA = `
   local key = KEYS[1]
   local capacity = tonumber(ARGV[1])
   local refill_rate = tonumber(ARGV[2])
+  local ttl_ms = tonumber(ARGV[3])
 
   local time = redis.call('TIME')
   local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
@@ -28,7 +29,7 @@ const LUA = `
   if allowed == 1 then
     tokens = tokens - 1
     redis.call('HMSET', key, 'tokens', tokens, 'last_refill', now)
-    redis.call('PEXPIRE', key, 3600000)
+    redis.call('PEXPIRE', key, ttl_ms)
     if tokens < 1 then
       time_until_next = math.ceil((1 - tokens) / refill_rate * 1000)
     end
@@ -44,6 +45,9 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
 ): Promise<Limiter<TokenBucketResult>> {
     validateTokenBucketOptions(config)
     const { capacity, refillRate, prefix = 'tb' } = config
+    // Expire once the bucket would have refilled completely; resetting to a
+    // full bucket is then indistinguishable from the refilled state.
+    const ttlMs = Math.ceil(capacity / refillRate) * 1000
     const { client, disconnect } = await connect(config)
     const script = createScriptRunner(client, LUA)
 
@@ -51,7 +55,7 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
         async check(id: string): Promise<TokenBucketResult> {
             const raw = await script.execute({
                 keys: [`${prefix}:${id}`],
-                args: [capacity.toString(), refillRate.toString()],
+                args: [capacity.toString(), refillRate.toString(), ttlMs.toString()],
             })
             const result = raw as [unknown, unknown, unknown]
             const tokens = Number(result[1])
@@ -68,7 +72,7 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
             const results = await script.executeBatch(
                 ids.map(id => ({
                     keys: [`${prefix}:${id}`],
-                    args: [capacity.toString(), refillRate.toString()],
+                    args: [capacity.toString(), refillRate.toString(), ttlMs.toString()],
                 }))
             )
 
