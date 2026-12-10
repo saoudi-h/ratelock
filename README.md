@@ -1,6 +1,6 @@
 # RateLock
 
-> A high-performance, extensible, and resilient rate limiting library for Node.js, Bun, and beyond.
+> Rate limiting for Node.js, Bun, and Edge runtimes. Four strategies, four storage engines, one `check()` call.
 
 [![Build Status](https://img.shields.io/github/actions/workflow/status/saoudi-h/ratelock/release.yml?branch=main&label=build)](https://github.com/saoudi-h/ratelock/actions)
 [![License](https://img.shields.io/github/license/saoudi-h/ratelock)](https://github.com/saoudi-h/ratelock/blob/main/LICENSE)
@@ -9,11 +9,11 @@
 
 ## What is RateLock?
 
-RateLock is a modern rate limiting solution built for the real world. Whether you're running a single server or a distributed fleet, RateLock provides the tools to protect your APIs from abuse while keeping your code clean and maintainable.
+RateLock checks an identifier against a limit and tells you whether to proceed. Local in-memory counters, Redis, Upstash over HTTP, or PostgreSQL underneath — the API stays the same.
 
 ### Why another rate limiter?
 
-Most rate limiting libraries force you into a one-size-fits-all architecture. RateLock takes a different approach: **each storage adapter is a first-class citizen**, designed to leverage the unique strengths of its backend — Redis Lua scripts for atomicity, Upstash REST for Edge deployments, PostgreSQL UPSERTs for consistency, and in-memory Maps for zero-overhead single-process apps. The same contracts run on Node.js and Bun, while the HTTP adapter also targets fetch-based Edge runtimes without Node.js shims.
+Most rate limiting libraries pick the storage model for you. RateLock keeps one `check()` API across backends: Redis runs Lua scripts for atomicity, Upstash talks HTTP for Edge deployments, PostgreSQL runs UPSERTs in the database you already have, and the local engine keeps counters in a `Map` for single-process apps. The same contracts run on Node.js and Bun, and the Upstash adapter needs no Node.js shims on fetch-based runtimes.
 
 ## Quick Start
 
@@ -50,7 +50,7 @@ if (!result.allowed) {
 
 - **Cross-runtime**: Same source on Node.js 22+ and Bun 1.1+, tested on every PR
 - **Edge-ready Redis**: `@ratelock/upstash` uses the official HTTP client with no TCP or Node.js driver requirement
-- **Native Bun Redis client**: `@ratelock/redis` auto-detects Bun's built-in RedisClient (>= 1.4) — zero extra dependency, fastest measured path
+- **Native Bun Redis client**: `@ratelock/redis` auto-detects Bun's built-in RedisClient (>= 1.4), no extra dependency
 - **4 rate limiting strategies**: Fixed Window, Sliding Window, Token Bucket, Individual Fixed Window
 - **Built-in resilience**: Retry with backoff, circuit breaker, error policies, deny cache
 - **TypeScript first**: Full type safety, no `any` leaks
