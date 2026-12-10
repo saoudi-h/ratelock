@@ -15,6 +15,7 @@ import { Route as ApiSearchRouteImport } from './routes/api-search'
 import { Route as BlogRssXmlRouteImport } from './routes/blog-rss-xml'
 import { Route as LlmsFullTxtRouteImport } from './routes/llms-full-txt'
 import { Route as LlmsTxtRouteImport } from './routes/llms-txt'
+import { Route as RobotsTxtRouteImport } from './routes/robots-txt'
 import { Route as SitemapXmlRouteImport } from './routes/sitemap-xml'
 import { Route as SiteIndexRouteImport } from './routes/_site/index'
 import { Route as DocsSplatRouteImport } from './routes/docs/$'
@@ -49,6 +50,11 @@ const LlmsFullTxtRoute = LlmsFullTxtRouteImport.update({
 const LlmsTxtRoute = LlmsTxtRouteImport.update({
   id: '/llms-txt',
   path: '/llms-txt',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RobotsTxtRoute = RobotsTxtRouteImport.update({
+  id: '/robots-txt',
+  path: '/robots-txt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SitemapXmlRoute = SitemapXmlRouteImport.update({
@@ -89,6 +95,7 @@ export interface FileRoutesByFullPath {
   '/blog-rss-xml': typeof BlogRssXmlRoute
   '/llms-full-txt': typeof LlmsFullTxtRoute
   '/llms-txt': typeof LlmsTxtRoute
+  '/robots-txt': typeof RobotsTxtRoute
   '/sitemap-xml': typeof SitemapXmlRoute
   '/docs/$': typeof DocsSplatRoute
   '/blog/$': typeof SiteBlogSplatRoute
@@ -101,6 +108,7 @@ export interface FileRoutesByTo {
   '/blog-rss-xml': typeof BlogRssXmlRoute
   '/llms-full-txt': typeof LlmsFullTxtRoute
   '/llms-txt': typeof LlmsTxtRoute
+  '/robots-txt': typeof RobotsTxtRoute
   '/sitemap-xml': typeof SitemapXmlRoute
   '/docs/$': typeof DocsSplatRoute
   '/': typeof SiteIndexRoute
@@ -116,6 +124,7 @@ export interface FileRoutesById {
   '/blog-rss-xml': typeof BlogRssXmlRoute
   '/llms-full-txt': typeof LlmsFullTxtRoute
   '/llms-txt': typeof LlmsTxtRoute
+  '/robots-txt': typeof RobotsTxtRoute
   '/sitemap-xml': typeof SitemapXmlRoute
   '/docs/$': typeof DocsSplatRoute
   '/_site/': typeof SiteIndexRoute
@@ -132,6 +141,7 @@ export interface FileRouteTypes {
     | '/blog-rss-xml'
     | '/llms-full-txt'
     | '/llms-txt'
+    | '/robots-txt'
     | '/sitemap-xml'
     | '/docs/$'
     | '/blog/$'
@@ -144,6 +154,7 @@ export interface FileRouteTypes {
     | '/blog-rss-xml'
     | '/llms-full-txt'
     | '/llms-txt'
+    | '/robots-txt'
     | '/sitemap-xml'
     | '/docs/$'
     | '/'
@@ -158,6 +169,7 @@ export interface FileRouteTypes {
     | '/blog-rss-xml'
     | '/llms-full-txt'
     | '/llms-txt'
+    | '/robots-txt'
     | '/sitemap-xml'
     | '/docs/$'
     | '/_site/'
@@ -173,6 +185,7 @@ export interface RootRouteChildren {
   BlogRssXmlRoute: typeof BlogRssXmlRoute
   LlmsFullTxtRoute: typeof LlmsFullTxtRoute
   LlmsTxtRoute: typeof LlmsTxtRoute
+  RobotsTxtRoute: typeof RobotsTxtRoute
   SitemapXmlRoute: typeof SitemapXmlRoute
   DocsSplatRoute: typeof DocsSplatRoute
   LlmsPageDocsSplatRoute: typeof LlmsPageDocsSplatRoute
@@ -220,6 +233,13 @@ declare module '@tanstack/react-router' {
       path: '/llms-txt'
       fullPath: '/llms-txt'
       preLoaderRoute: typeof LlmsTxtRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/robots-txt': {
+      id: '/robots-txt'
+      path: '/robots-txt'
+      fullPath: '/robots-txt'
+      preLoaderRoute: typeof RobotsTxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sitemap-xml': {
@@ -288,6 +308,7 @@ const rootRouteChildren: RootRouteChildren = {
   BlogRssXmlRoute: BlogRssXmlRoute,
   LlmsFullTxtRoute: LlmsFullTxtRoute,
   LlmsTxtRoute: LlmsTxtRoute,
+  RobotsTxtRoute: RobotsTxtRoute,
   SitemapXmlRoute: SitemapXmlRoute,
   DocsSplatRoute: DocsSplatRoute,
   LlmsPageDocsSplatRoute: LlmsPageDocsSplatRoute,

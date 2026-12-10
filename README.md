@@ -40,6 +40,11 @@ if (!result.allowed) {
 | [`@ratelock/redis`](packages/redis/)       | Redis adapter with Lua scripts    | Distributed systems, high traffic |
 | [`@ratelock/upstash`](packages/upstash/)   | HTTP-native Upstash Redis adapter | Edge and serverless deployments   |
 | [`@ratelock/postgres`](packages/postgres/) | PostgreSQL adapter with UPSERTs   | Apps already using Postgres       |
+| [`@ratelock/express`](packages/express/)   | Express middleware                | Express apps                      |
+| [`@ratelock/fastify`](packages/fastify/)   | Fastify plugin                    | Fastify apps                      |
+| [`@ratelock/hono`](packages/hono/)         | Hono middleware                   | Hono apps, Edge workers           |
+| [`@ratelock/elysia`](packages/elysia/)     | Elysia plugin                     | Elysia apps on Bun                |
+| [`@ratelock/nestjs`](packages/nestjs/)     | NestJS module and guard           | NestJS apps                       |
 
 ## Core Features
 
