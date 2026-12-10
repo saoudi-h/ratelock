@@ -14,6 +14,18 @@ RateLock implements each storage engine natively rather than wrapping a generic 
 
 ---
 
+## Results at a glance
+
+Medians across 3 runs on the reference machine described below. Full per-strategy tables follow in sections 1 to 5.
+
+| Backend    | Diverse keys (median ops/sec) | Extreme spam, one hot key (median ops/sec) | Reading                                                                                                     |
+| :--------- | :---------------------------: | :----------------------------------------: | :---------------------------------------------------------------------------------------------------------- |
+| Local      |         724K – 1.16M          |           76K (sliding) to 2.46M           | Counter strategies cost a `Map` lookup and an increment. Sliding window iterates a per-key timestamp array. |
+| Redis      |          100K – 140K          |                120K – 148K                 | p99 ≈ 1 ms regardless of strategy: the round-trip dominates.                                                |
+| PostgreSQL |           24K – 32K           |     1.8K (token bucket) to 31K (fixed)     | A transaction per check. Avoid token bucket on hot keys.                                                    |
+
+---
+
 ## What this suite measures
 
 For every `(adapter, scenario)` pair, the harness runs a fixed-duration workload of concurrent workers calling the rate-limit check, then collects:
