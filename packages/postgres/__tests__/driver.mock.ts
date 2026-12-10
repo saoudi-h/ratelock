@@ -62,10 +62,17 @@ export class MockPgDriver implements PgDriver {
 
     private handlePrune(sql: string, params: unknown[]): Row[] {
         if (sql.includes('sliding_window')) {
-            const cutoffMs = typeof params[0] === 'number' ? (params[0] as number) : Date.now()
             const table = this.getTable('sliding_window_log')
-            for (const [k, row] of table) {
-                if ((row.ts as number) < cutoffMs) table.delete(k)
+            if (sql.includes('expires_at')) {
+                const now = Date.now()
+                for (const [k, row] of table) {
+                    if ((row.expires_at as number) < now) table.delete(k)
+                }
+            } else {
+                const cutoffMs = typeof params[0] === 'number' ? (params[0] as number) : Date.now()
+                for (const [k, row] of table) {
+                    if ((row.ts as number) < cutoffMs) table.delete(k)
+                }
             }
         }
         return []
