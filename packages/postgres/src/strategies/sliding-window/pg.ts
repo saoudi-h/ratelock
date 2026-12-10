@@ -1,3 +1,5 @@
+import { resolveCosts, validateCost } from '@ratelock/core'
+
 import type { PgDriver } from '../../drivers/types'
 import { TABLE, buildKey, buildPeekResult, buildResult } from './shared'
 
@@ -36,6 +38,7 @@ function isAllowed(v: unknown): boolean {
  *   $1 = key
  *   $2 = windowMs
  *   $3 = limit
+ *   $4 = cost (number of log entries to add when the cost fits entirely)
  */
 const SQL_CHECK = `
 WITH clock AS (
@@ -55,13 +58,14 @@ oldest AS (
 ins AS (
   INSERT INTO ${TABLE} (key, ts, expires_at)
   SELECT $1, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + ($2::double precision * interval '1 millisecond') * 2
-  WHERE (SELECT cnt FROM remain) < $3
+  FROM generate_series(1, $4::int)
+  WHERE (SELECT cnt FROM remain) + $4::int <= $3::int
   RETURNING 1
 )
 SELECT
   EXISTS (SELECT 1 FROM ins) AS allowed,
   GREATEST(0, $3 - (SELECT cnt FROM remain)
-    - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 1 ELSE 0 END))::int AS remaining,
+    - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN $4::int ELSE 0 END))::int AS remaining,
   COALESCE(
     (extract(epoch FROM (SELECT ts FROM oldest)) * 1000)::bigint,
     CASE WHEN EXISTS (SELECT 1 FROM ins)
@@ -85,10 +89,10 @@ WITH clock AS (
   SELECT clock_timestamp() AS now_ts
 ),
 input AS (
-  SELECT * FROM unnest($1::text[]) WITH ORDINALITY AS t(key, ord)
+  SELECT * FROM unnest($1::text[], $4::int[]) WITH ORDINALITY AS t(key, cost, ord)
 ),
 remain AS (
-  SELECT i.ord, count(*)::int AS cnt
+  SELECT i.ord, count(s.ts)::int AS cnt
   FROM input i
   LEFT JOIN ${TABLE} s
     ON s.key = i.key AND s.ts > (SELECT now_ts FROM clock) - ($2::double precision * interval '1 millisecond')
@@ -104,15 +108,15 @@ oldest AS (
 ins AS (
   INSERT INTO ${TABLE} (key, ts, expires_at)
   SELECT i.key, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + ($2::double precision * interval '1 millisecond') * 2
-  FROM input i
-  WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) < $3
+  FROM input i, generate_series(1, i.cost)
+  WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) + i.cost <= $3
   RETURNING key
 )
 SELECT
   i.ord,
   EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) AS allowed,
   GREATEST(0, $3 - COALESCE((SELECT cnt FROM remain r WHERE r.ord = i.ord), 0)
-    - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN 1 ELSE 0 END))::int AS remaining,
+    - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN i.cost ELSE 0 END))::int AS remaining,
   COALESCE(
     (SELECT oldest_ts_ms FROM oldest o WHERE o.ord = i.ord),
     CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key)
@@ -128,7 +132,8 @@ ORDER BY i.ord
 const LOCK_SQL = 'SELECT pg_advisory_xact_lock(hashtext($1))'
 
 export function createPgCheck(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
-    return async function check(id: string) {
+    return async function check(id: string, cost = 1) {
+        validateCost(cost)
         const key = buildKey(prefix, id)
         const run = async (q: PgDriver) => {
             // Serialize count+insert per key: concurrent READ COMMITTED statements
@@ -136,18 +141,19 @@ export function createPgCheck(drv: PgDriver, prefix: string, windowMs: number, l
             // Falls back to a plain query (no serialization) for custom drivers
             // without transaction support.
             await q.query(LOCK_SQL, [key])
-            const rows = await q.query<LogRow>(SQL_CHECK, [key, windowMs, limit])
+            const rows = await q.query<LogRow>(SQL_CHECK, [key, windowMs, limit, cost])
             const row = rows[0]!
             const allowed = isAllowed(row.allowed)
             const remaining = Number(row.remaining)
             const oldestTs = Number(row.oldest_ts_ms)
             return buildResult(
-                limit - remaining - (allowed ? 1 : 0),
+                limit - remaining - (allowed ? cost : 0),
                 oldestTs,
                 Number(row.now_ms),
                 windowMs,
                 limit,
-                allowed
+                allowed,
+                cost
             )
         }
         return drv.transaction ? drv.transaction(run) : run(drv)
@@ -155,7 +161,8 @@ export function createPgCheck(drv: PgDriver, prefix: string, windowMs: number, l
 }
 
 export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
-    return async function checkBatch(ids: string[]) {
+    return async function checkBatch(ids: string[], costs?: number[]) {
+        const resolved = resolveCosts(ids.length, costs)
         if (ids.length === 0) return []
         const keys = ids.map(id => buildKey(prefix, id))
         if (new Set(keys).size !== keys.length) {
@@ -164,7 +171,7 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
             // same pre-insert snapshot instead of accumulating per occurrence.
             const check = createPgCheck(drv, prefix, windowMs, limit)
             const results: Awaited<ReturnType<typeof check>>[] = []
-            for (const id of ids) results.push(await check(id))
+            for (let i = 0; i < ids.length; i++) results.push(await check(ids[i]!, resolved[i]))
             return results
         }
         const run = async (q: PgDriver) => {
@@ -176,19 +183,22 @@ export function createPgCheckBatch(drv: PgDriver, prefix: string, windowMs: numb
                 keys,
                 windowMs,
                 limit,
+                resolved,
             ])
             // rows are ordered by ord, so they map 1:1 to ids
-            return rows.map(row => {
+            return rows.map((row, i) => {
                 const allowed = isAllowed(row.allowed)
                 const remaining = Number(row.remaining)
                 const oldestTs = Number(row.oldest_ts_ms)
+                const cost = resolved[i]!
                 return buildResult(
-                    limit - remaining - (allowed ? 1 : 0),
+                    limit - remaining - (allowed ? cost : 0),
                     oldestTs,
                     Number(row.now_ms),
                     windowMs,
                     limit,
-                    allowed
+                    allowed,
+                    cost
                 )
             })
         }
@@ -213,7 +223,8 @@ WHERE key = $1 AND ts > (SELECT now_ts FROM clock) - ($2::double precision * int
 `
 
 export function createPgPeek(drv: PgDriver, prefix: string, windowMs: number, limit: number) {
-    return async function peek(id: string) {
+    return async function peek(id: string, cost = 1) {
+        validateCost(cost)
         const key = buildKey(prefix, id)
         const rows = await drv.query<{
             cnt: number
@@ -226,7 +237,8 @@ export function createPgPeek(drv: PgDriver, prefix: string, windowMs: number, li
             Number(row.oldest_ts_ms),
             Number(row.now_ms),
             windowMs,
-            limit
+            limit,
+            cost
         )
     }
 }

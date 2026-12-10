@@ -2,6 +2,8 @@ import {
     type FixedWindowOptions,
     type FixedWindowResult,
     type Limiter,
+    resolveCosts,
+    validateCost,
     validateFixedWindowOptions,
 } from '@ratelock/core'
 
@@ -13,23 +15,23 @@ const LUA = `
   local key = KEYS[1]
   local window = tonumber(ARGV[1])
   local limit = tonumber(ARGV[2])
+  local cost = tonumber(ARGV[3])
 
   local time = redis.call('TIME')
   local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
-  local current = tonumber(redis.call('GET', key)) or 0
-  if current >= limit then
-    local window_start = math.floor(now / window) * window
-    local ttl = window_start + window - now
-    return {0, current, 0, ttl, now}
-  end
-
   local window_start = math.floor(now / window) * window
   local ttl = window_start + window - now
-  redis.call('SET', key, 0, 'PX', ttl, 'NX')
-  current = redis.call('INCR', key)
 
-  local allowed = current <= limit and 1 or 0
+  -- Fit-or-nothing: the cost is added only when it fits entirely.
+  local current = tonumber(redis.call('GET', key)) or 0
+  local allowed = 0
+  if current + cost <= limit then
+    redis.call('SET', key, 0, 'PX', ttl, 'NX')
+    current = redis.call('INCRBY', key, cost)
+    allowed = 1
+  end
+
   local remaining = math.max(0, limit - current)
   return {allowed, current, remaining, ttl, now}
 `
@@ -45,8 +47,9 @@ const LUA_PEEK = `
 
   local window_start = math.floor(now / window) * window
   local ttl = window_start + window - now
+  local cost = tonumber(ARGV[3])
   local current = tonumber(redis.call('GET', key)) or 0
-  local allowed = current < limit and 1 or 0
+  local allowed = current + cost <= limit and 1 or 0
   local remaining = math.max(0, limit - current)
   return {allowed, current, remaining, ttl, now}
 `
@@ -65,10 +68,11 @@ export async function createFixedWindow<Config extends FixedWindowOptions & Redi
     const deleteScript = createScriptRunner(client, LUA_DELETE)
 
     const limiter: Limiter<FixedWindowResult> = {
-        async check(id: string): Promise<FixedWindowResult> {
+        async check(id: string, cost = 1): Promise<FixedWindowResult> {
+            validateCost(cost)
             const raw = await script.execute({
                 keys: [`${prefix}:${id}`],
-                args: [windowMs.toString(), limit.toString()],
+                args: [windowMs.toString(), limit.toString(), cost.toString()],
             })
             const result = raw as [unknown, unknown, unknown, unknown, unknown]
             const now = Number(result[4])
@@ -80,11 +84,12 @@ export async function createFixedWindow<Config extends FixedWindowOptions & Redi
             }
         },
 
-        async checkBatch(ids: string[]): Promise<FixedWindowResult[]> {
+        async checkBatch(ids: string[], costs?: number[]): Promise<FixedWindowResult[]> {
+            const resolved = resolveCosts(ids.length, costs)
             const results = await script.executeBatch(
-                ids.map(id => ({
+                ids.map((id, i) => ({
                     keys: [`${prefix}:${id}`],
-                    args: [windowMs.toString(), limit.toString()],
+                    args: [windowMs.toString(), limit.toString(), resolved[i]!.toString()],
                 }))
             )
 
@@ -99,10 +104,11 @@ export async function createFixedWindow<Config extends FixedWindowOptions & Redi
             })
         },
 
-        async peek(id: string): Promise<FixedWindowResult> {
+        async peek(id: string, cost = 1): Promise<FixedWindowResult> {
+            validateCost(cost)
             const raw = await peekScript.execute({
                 keys: [`${prefix}:${id}`],
-                args: [windowMs.toString(), limit.toString()],
+                args: [windowMs.toString(), limit.toString(), cost.toString()],
             })
             const result = raw as [unknown, unknown, unknown, unknown, unknown]
             const now = Number(result[4])

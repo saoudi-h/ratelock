@@ -1,5 +1,7 @@
 import type { FixedWindowResult, IndividualFixedWindowOptions, Limiter } from '@ratelock/core'
 import {
+    resolveCosts,
+    validateCost,
     validateFixedWindowOptions,
     withCache,
     withCircuitBreaker,
@@ -51,51 +53,61 @@ export async function individualFixedWindow(
     }
 
     let limiter: Limiter<FixedWindowResult> = {
-        async check(id: string): Promise<FixedWindowResult> {
+        async check(id: string, cost = 1): Promise<FixedWindowResult> {
+            validateCost(cost)
             const key = `${prefix}:${id}`
             const now = Date.now()
-            let entry = state.get(key)
+            const entry = state.get(key)
+            const live = entry && now < entry.start + windowMs ? entry : undefined
+            const count = live?.count ?? 0
 
-            if (!entry || now >= entry.start + windowMs) {
-                entry = { count: 1, start: now }
+            // Fit-or-nothing: a denied check consumes nothing and does not
+            // anchor a new window.
+            if (count + cost <= limit) {
+                const next: Entry = live
+                    ? { count: count + cost, start: live.start }
+                    : { count: cost, start: now }
                 state.delete(key)
-                state.set(key, entry)
+                state.set(key, next)
                 evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return {
                     allowed: true,
-                    remaining: limit - 1,
-                    reset: now + windowMs,
+                    remaining: limit - next.count,
+                    reset: next.start + windowMs,
                 }
             }
 
-            const allowed = entry.count < limit
-            if (allowed) entry.count++
-            // Refresh recency so active keys survive LRU eviction.
-            state.delete(key)
-            state.set(key, entry)
-
-            return {
-                allowed,
-                remaining: Math.max(0, limit - entry.count),
-                reset: entry.start + windowMs,
+            if (live) {
+                // Refresh recency so active keys survive LRU eviction.
+                state.delete(key)
+                state.set(key, live)
+                return {
+                    allowed: false,
+                    remaining: limit - count,
+                    reset: live.start + windowMs,
+                }
             }
+            state.delete(key)
+            return { allowed: false, remaining: limit, reset: now + windowMs }
         },
 
-        checkBatch(ids: string[]): Promise<FixedWindowResult[]> {
-            return Promise.all(ids.map(id => limiter.check(id)))
+        async checkBatch(ids: string[], costs?: number[]): Promise<FixedWindowResult[]> {
+            const resolved = resolveCosts(ids.length, costs)
+            return Promise.all(ids.map((id, i) => limiter.check(id, resolved[i])))
         },
-        async peek(id: string): Promise<FixedWindowResult> {
+        async peek(id: string, cost = 1): Promise<FixedWindowResult> {
+            validateCost(cost)
             const key = `${prefix}:${id}`
             const now = Date.now()
             const entry = state.get(key)
             if (!entry || now >= entry.start + windowMs) {
-                return { allowed: true, remaining: limit, reset: now + windowMs }
+                return { allowed: cost <= limit, remaining: limit, reset: now + windowMs }
             }
             state.delete(key)
             state.set(key, entry)
             return {
-                allowed: entry.count < limit,
+                allowed: entry.count + cost <= limit,
                 remaining: Math.max(0, limit - entry.count),
                 reset: entry.start + windowMs,
             }

@@ -95,6 +95,19 @@ Two details worth knowing:
 - `peek` always reads live state. It bypasses the result cache and the circuit breaker, because it is an operator action, not request traffic.
 - With a cache configured, `delete` also evicts the cached entry, so the next `check` reads fresh state.
 
+## Cost Per Check
+
+A check can consume more than one unit of quota. Pass a `cost` as the second argument:
+
+```typescript
+await limiter.check('user-42', 5) // consumes 5 units
+await limiter.checkBatch(['user-42', 'user-7'], [5, 1]) // one cost per identifier
+```
+
+The cost must be a positive integer, on every strategy. An invalid cost throws a `RangeError` before anything is stored.
+
+Costs are all-or-nothing: when the remaining quota is smaller than the cost, the check is denied and nothing is consumed. A later smaller check can still fit. `peek(id, cost)` answers whether that cost would fit right now, without consuming anything.
+
 ## Choosing a Strategy
 
 - **Start with Fixed Window** - it's the simplest and works for most cases

@@ -28,7 +28,8 @@ export type TokenBucketCheckResult = {
 export function buildResult(
     tokens: number,
     rate: number,
-    allowed: boolean
+    allowed: boolean,
+    cost = 1
 ): TokenBucketCheckResult {
     if (allowed) {
         return {
@@ -42,6 +43,7 @@ export function buildResult(
         allowed: false,
         remaining: Math.floor(tokens),
         tokens: Math.floor(tokens),
-        refillTime: Math.ceil(((1 - tokens) / rate) * 1000),
+        // Time until the refilled count reaches the denied cost.
+        refillTime: Math.ceil(((cost - tokens) / rate) * 1000),
     }
 }

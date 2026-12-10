@@ -1,5 +1,6 @@
 import { CircuitBreakerOpenError } from './errors'
 import type { CircuitBreakerConfig, Limiter } from './types'
+import { resolveCosts, validateCost } from './validate'
 type CircuitState = 'closed' | 'open' | 'half-open'
 
 /**
@@ -53,10 +54,13 @@ export function withCircuitBreaker<T>(
         }
     }
 
-    const check = async (id: string): Promise<T> => {
+    const check = async (id: string, cost?: number): Promise<T> => {
+        // Validate before the breaker bookkeeping: a bad cost is a caller
+        // bug, not a downstream failure, and must not count toward opening.
+        if (cost !== undefined) validateCost(cost)
         tryTransition()
         try {
-            const result = await limiter.check(id)
+            const result = await limiter.check(id, cost)
             onSuccess()
             return result
         } catch (err) {
@@ -65,10 +69,11 @@ export function withCircuitBreaker<T>(
         }
     }
 
-    const checkBatch = async (ids: string[]): Promise<T[]> => {
+    const checkBatch = async (ids: string[], costs?: number[]): Promise<T[]> => {
+        resolveCosts(ids.length, costs)
         tryTransition()
         try {
-            const result = await limiter.checkBatch(ids)
+            const result = await limiter.checkBatch(ids, costs)
             onSuccess()
             return result
         } catch (err) {
@@ -85,7 +90,14 @@ export function withCircuitBreaker<T>(
         },
         // peek/delete bypass the breaker: they are operator reads/writes, not
         // request-path load, and must stay usable while the breaker is open.
-        ...(limiter.peek ? { peek: (id: string) => limiter.peek!(id) } : {}),
+        ...(limiter.peek
+            ? {
+                  peek: (id: string, cost?: number): Promise<T> => {
+                      if (cost !== undefined) validateCost(cost)
+                      return limiter.peek!(id, cost)
+                  },
+              }
+            : {}),
         ...(limiter.delete ? { delete: (id: string) => limiter.delete!(id) } : {}),
         ...(limiter.invalidate ? { invalidate: (id: string) => limiter.invalidate!(id) } : {}),
     }

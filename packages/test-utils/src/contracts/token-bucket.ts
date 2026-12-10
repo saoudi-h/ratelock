@@ -128,5 +128,74 @@ export function tokenBucketContract(createLimiter: TokenBucketFactory): void {
             await expect(steadyLimiter.delete!('tb-never-seen')).resolves.toBeUndefined()
             await steadyLimiter.destroy?.()
         })
+
+        it('cost consumes multiple tokens at once', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 5, refillRate: 0.1 })
+            const r = await steadyLimiter.check('tb-cost', 3)
+            expect(r.allowed).toBe(true)
+            expect(r.tokens).toBe(2)
+            expect(r.remaining).toBe(2)
+            const r2 = await steadyLimiter.check('tb-cost', 2)
+            expect(r2.allowed).toBe(true)
+            expect(r2.tokens).toBe(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('a cost above the bucket is denied and consumes nothing', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 5, refillRate: 0.1 })
+            const oversized = await steadyLimiter.check('tb-cost-fit', 6)
+            expect(oversized.allowed).toBe(false)
+            expect(oversized.tokens).toBe(5)
+            expect(oversized.refillTime).toBeGreaterThan(0)
+            await steadyLimiter.check('tb-cost-fit', 4)
+            const denied = await steadyLimiter.check('tb-cost-fit', 3)
+            expect(denied.allowed).toBe(false)
+            expect(denied.tokens).toBe(1)
+            expect(denied.refillTime).toBeGreaterThan(0)
+            // The denial consumed nothing: one token is still there to take.
+            const peeked = await steadyLimiter.peek!('tb-cost-fit')
+            expect(peeked.tokens).toBe(1)
+            const fits = await steadyLimiter.check('tb-cost-fit', 1)
+            // Refill at 0.1/s adds a fraction at most during this test, so
+            // consuming the last whole token floors the result to 0.
+            expect(fits.allowed).toBe(true)
+            expect(fits.tokens).toBe(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek with a cost reports whether that cost would fit', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 5, refillRate: 0.1 })
+            const peek = steadyLimiter.peek!
+            expect((await peek('tb-peek-cost', 5)).allowed).toBe(true)
+            const tooBig = await peek('tb-peek-cost', 6)
+            expect(tooBig.allowed).toBe(false)
+            expect(tooBig.tokens).toBe(5)
+            expect(tooBig.refillTime).toBeGreaterThan(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('checkBatch applies per-identifier costs', async () => {
+            const steadyLimiter = await createLimiter({ capacity: 5, refillRate: 0.1 })
+            const results = await steadyLimiter.checkBatch(['tb-batch-a', 'tb-batch-b'], [2, 4])
+            expect(results[0]!.allowed).toBe(true)
+            expect(results[0]!.tokens).toBe(3)
+            expect(results[1]!.allowed).toBe(true)
+            expect(results[1]!.tokens).toBe(1)
+            const dup = await steadyLimiter.checkBatch(['tb-batch-dup', 'tb-batch-dup'], [2, 3])
+            expect(dup[0]!.allowed).toBe(true)
+            expect(dup[0]!.tokens).toBe(3)
+            expect(dup[1]!.allowed).toBe(true)
+            expect(dup[1]!.tokens).toBe(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('rejects invalid costs', async () => {
+            for (const bad of [0, -1, 1.5, Number.NaN]) {
+                await expect(limiter.check('tb-bad-cost', bad)).rejects.toThrow(RangeError)
+            }
+            await expect(limiter.peek!('tb-bad-cost', 0)).rejects.toThrow(RangeError)
+            await expect(limiter.checkBatch(['a', 'b'], [1])).rejects.toThrow(RangeError)
+            await expect(limiter.checkBatch(['a'], [0])).rejects.toThrow(RangeError)
+        })
     })
 }

@@ -39,13 +39,14 @@ export function buildPeekResult(
     oldestTsMs: number,
     nowMs: number,
     windowMs: number,
-    limit: number
+    limit: number,
+    cost = 1
 ): SlidingWindowCheckResult {
     const remaining = Math.max(0, limit - count)
     const windowStart = oldestTsMs > 0 ? oldestTsMs : nowMs - windowMs
     const windowEnd = windowStart + windowMs
     return {
-        allowed: count < limit,
+        allowed: count + cost <= limit,
         remaining,
         reset: windowEnd,
         windowStart,
@@ -59,9 +60,10 @@ export function buildResult(
     nowMs: number,
     windowMs: number,
     limit: number,
-    allowed: boolean
+    allowed: boolean,
+    cost = 1
 ): SlidingWindowCheckResult {
-    const remaining = Math.max(0, limit - count - (allowed ? 1 : 0))
+    const remaining = Math.max(0, limit - count - (allowed ? cost : 0))
     const windowStart = oldestTsMs > 0 ? oldestTsMs : nowMs - windowMs
     const windowEnd = windowStart + windowMs
     return {
