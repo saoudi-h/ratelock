@@ -43,27 +43,20 @@ Strategy-specific options are documented in the [Strategies](/docs/strategies) s
 
 ## Built-in Resilience Policies
 
-All limiters accept optional resilience configurations at creation time:
+All limiters accept `cache`, `retry`, `circuitBreaker`, and `fallback` at creation:
 
 ```typescript
 const limiter = await fixedWindow({
     limit: 100,
     windowMs: 60_000,
-    // Built-in resilience policies (configured at creation time)
+    cache: { maxSize: 1000, ttlMs: 30_000 },
     retry: { maxAttempts: 3 },
-    fallback: 'allow', // fallback to allow if the limiter errors
+    circuitBreaker: { failureThreshold: 5, recoveryTimeoutMs: 30_000 },
+    fallback: 'allow',
 })
 ```
 
-| Option           | Type                           | Description                                       |
-| ---------------- | ------------------------------ | ------------------------------------------------- |
-| `retry`          | `RetryConfig`                  | Retry transient failures with exponential backoff |
-| `circuitBreaker` | `CircuitBreakerConfig`         | Stop calling after consecutive failures           |
-| `fallback`       | `'throw' \| 'allow' \| 'deny'` | Behavior when the limiter throws                  |
-
-<Callout title="Note" type="info">
-    `cache` is not supported on the Local engine. There is no network latency to cache.
-</Callout>
+See [Resilience Policies](/docs/policies) for semantics and composition order, and [Error Handling](/docs/policies/error-handling) for what failures look like with and without these policies.
 
 ## Standalone Policies (Advanced)
 

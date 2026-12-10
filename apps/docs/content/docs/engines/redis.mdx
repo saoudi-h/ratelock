@@ -87,26 +87,21 @@ All limiters in the Redis engine accept these shared base options:
 
 ## Built-in Resilience Policies
 
-All limiters accept optional resilience configurations at creation time:
+All limiters accept `cache`, `retry`, `circuitBreaker`, and `fallback` at creation:
 
 ```typescript
 const limiter = await fixedWindow({
     url: 'redis://localhost:6379',
     limit: 100,
     windowMs: 60_000,
-    cache: { maxSize: 1000, ttlMs: 30_000 }, // Cache denied results in memory
-    retry: { maxAttempts: 3 }, // Retry transient Redis failures
+    cache: { maxSize: 1000, ttlMs: 30_000 },
+    retry: { maxAttempts: 3 },
     circuitBreaker: { failureThreshold: 5, recoveryTimeoutMs: 30_000 },
-    fallback: 'allow', // Fail-open if Redis is down
+    fallback: 'allow',
 })
 ```
 
-| Option           | Type                           | Description                                         |
-| ---------------- | ------------------------------ | --------------------------------------------------- |
-| `cache`          | `CacheConfig`                  | Cache denied results in memory to reduce Redis load |
-| `retry`          | `RetryConfig`                  | Retry transient failures with exponential backoff   |
-| `circuitBreaker` | `CircuitBreakerConfig`         | Stop calling Redis after consecutive failures       |
-| `fallback`       | `'throw' \| 'allow' \| 'deny'` | Behavior when the limiter throws                    |
+See [Resilience Policies](/docs/policies) for semantics and composition order, and [Error Handling](/docs/policies/error-handling) for what failures look like with and without these policies.
 
 ## All Strategies
 
