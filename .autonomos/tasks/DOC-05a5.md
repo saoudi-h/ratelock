@@ -1,0 +1,1 @@
+- [/] **[DOC-05a5]** Rollout PERSONA et tranche 3 : hero du site factuel, déduplication des pages moteurs, page Benchmarks séparant résumé et méthodologie avec rapport régénéré, sémantique `windowStart`/`reset` alignée, ordre de composition des décorateurs à trancher, durcissement du moteur local (`maxSize`/LRU) `Priority: 🔵` `Complexity: L`
