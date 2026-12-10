@@ -34,7 +34,7 @@ const limiter = await individualFixedWindow({
 })
 
 const result = await limiter.check('user:123')
-// { allowed: true, remaining: 9, reset: 1716000060000 }
+// allowed, 9 left; reset is this key's window end (epoch ms)
 ```
 
 ## Result Fields

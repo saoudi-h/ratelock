@@ -34,7 +34,7 @@ const limiter = await fixedWindow({
 })
 
 const result = await limiter.check('user:123')
-// { allowed: true, remaining: 99, reset: 1716000060000 }
+// allowed, 99 left in this window; reset is the next window start (epoch ms)
 ```
 
 ## Result Fields
@@ -49,9 +49,9 @@ const result = await limiter.check('user:123')
 
 **Pros:**
 
-- Lowest memory usage
-- Fastest check operations
-- Simple to understand and debug
+- One counter per key — the least state any strategy here keeps
+- One increment per check
+- All keys reset together, so behavior is easy to reason about
 
 **Cons:**
 
