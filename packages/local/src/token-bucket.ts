@@ -42,9 +42,14 @@ export async function tokenBucket(
             }
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -57,6 +62,7 @@ export async function tokenBucket(
             if (!bucket) {
                 bucket = { tokens: capacity - 1, lastRefill: now }
                 state.set(key, bucket)
+                evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return {
                     allowed: true,
@@ -72,6 +78,7 @@ export async function tokenBucket(
             if (refilled >= 1) {
                 bucket.tokens = refilled - 1
                 bucket.lastRefill = now
+                state.delete(key)
                 state.set(key, bucket)
                 return {
                     allowed: true,
@@ -80,6 +87,10 @@ export async function tokenBucket(
                     refillTime: 0,
                 }
             }
+
+            // Refresh recency so active keys survive LRU eviction.
+            state.delete(key)
+            state.set(key, bucket)
 
             return {
                 allowed: false,

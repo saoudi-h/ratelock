@@ -124,7 +124,7 @@ The factory functions accept these configuration types:
 
 - **Not distributed**: State is not shared across processes or servers
 - **Volatile**: Rate limit state is lost on process restart
-- **Memory-bound**: Large numbers of unique identifiers consume memory
+- **Memory-bound**: Large numbers of unique identifiers consume memory. The store is capped by `maxSize` (default 100,000 keys): inserting beyond the cap evicts the least-recently-used key, whose counter restarts from zero. A flood of fresh identifiers can therefore evict established keys — raise `maxSize` or use Redis/PostgreSQL when the identifier space is hostile or unbounded.
 
 ## Cleanup
 

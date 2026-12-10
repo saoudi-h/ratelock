@@ -5,7 +5,9 @@ export type LocalLimiterBaseConfig = {
     /** Key prefix in the internal Map store to avoid conflicts (default: strategy-specific like `'fw'`). */
     prefix?: string
     /**
-     * Maximum number of keys allowed in the internal store before LRU cleanup triggers.
+     * Maximum number of keys kept in the internal store. Inserting a new key
+     * beyond this bound evicts the least-recently-used key, whose counter
+     * restarts from zero on its next check.
      * @default 100000
      */
     maxSize?: number

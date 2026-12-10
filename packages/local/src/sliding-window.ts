@@ -40,9 +40,14 @@ export async function slidingWindow(
             }
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -58,7 +63,10 @@ export async function slidingWindow(
             const allowed = timestamps.length < limit
             if (allowed) timestamps.push(now)
 
+            // Refresh recency so active keys survive LRU eviction.
+            state.delete(key)
             state.set(key, timestamps)
+            evictOverflow()
 
             if (++ops % 100 === 0) sweep()
 

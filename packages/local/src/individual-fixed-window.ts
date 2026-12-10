@@ -39,9 +39,14 @@ export async function individualFixedWindow(
             if (entry && now >= entry.start + windowMs) state.delete(key)
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -53,7 +58,9 @@ export async function individualFixedWindow(
 
             if (!entry || now >= entry.start + windowMs) {
                 entry = { count: 1, start: now }
+                state.delete(key)
                 state.set(key, entry)
+                evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return {
                     allowed: true,
@@ -63,10 +70,10 @@ export async function individualFixedWindow(
             }
 
             const allowed = entry.count < limit
-            if (allowed) {
-                entry.count++
-                state.set(key, entry)
-            }
+            if (allowed) entry.count++
+            // Refresh recency so active keys survive LRU eviction.
+            state.delete(key)
+            state.set(key, entry)
 
             return {
                 allowed,

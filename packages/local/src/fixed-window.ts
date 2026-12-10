@@ -38,9 +38,14 @@ export async function fixedWindow(
             if (entry && now >= entry.reset) state.delete(key)
             scanned++
         }
-        if (state.size > maxSize) {
+    }
+
+    // Strict bound: evict least-recently-used entries until size <= maxSize.
+    const evictOverflow = () => {
+        while (state.size > maxSize) {
             const first = state.keys().next().value
-            if (first) state.delete(first)
+            if (first === undefined) break
+            state.delete(first)
         }
     }
 
@@ -54,16 +59,19 @@ export async function fixedWindow(
             const reset = windowStart + windowMs
 
             if (!entry || now >= entry.reset) {
+                state.delete(key)
                 state.set(key, { count: 1, reset })
+                evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return { allowed: true, remaining: limit - 1, reset }
             }
 
             const allowed = entry.count < limit
-            if (allowed) {
-                entry.count++
-                state.set(key, entry)
-            }
+            if (allowed) entry.count++
+            // Refresh recency: Map order is insertion order, so an active
+            // key must move to the end to survive LRU eviction.
+            state.delete(key)
+            state.set(key, entry)
 
             return {
                 allowed,
