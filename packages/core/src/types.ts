@@ -108,6 +108,17 @@ export type RetryConfig = {
     baseDelayMs?: number
     /** Maximum delay between retries in milliseconds (default: 2000). */
     maxDelayMs?: number
+    /**
+     * Decide whether an error is worth retrying. Return `false` to rethrow
+     * immediately. Default: retry every error.
+     *
+     * Note: `check()` consumes quota on the backend, so retrying after an
+     * ambiguous failure (the backend applied the check but the response was
+     * lost) counts the identifier twice. Restrict retries to errors that
+     * happen before the backend could have applied the check, such as
+     * connection failures.
+     */
+    shouldRetry?: (err: unknown) => boolean
 }
 
 /** Configuration for the circuit breaker decorator. */

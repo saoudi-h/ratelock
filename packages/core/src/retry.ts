@@ -22,6 +22,7 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
                 return await limiter.check(id)
             } catch (err) {
                 lastError = err
+                if (config.shouldRetry && !config.shouldRetry(err)) throw err
                 if (attempt === config.maxAttempts - 1) break
                 const exp = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs)
                 const delay = Math.random() * exp
@@ -38,6 +39,7 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
                 return await limiter.checkBatch(ids)
             } catch (err) {
                 lastError = err
+                if (config.shouldRetry && !config.shouldRetry(err)) throw err
                 if (attempt === config.maxAttempts - 1) break
                 const exp = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs)
                 const delay = Math.random() * exp
