@@ -20,6 +20,8 @@ export { CircuitBreakerOpenError, RatelockError } from './errors'
 export { withFallback } from './fallback'
 export { withRetry } from './retry'
 export {
+    resolveCosts,
+    validateCost,
     validateFixedWindowOptions,
     validateSlidingWindowOptions,
     validateTokenBucketOptions,

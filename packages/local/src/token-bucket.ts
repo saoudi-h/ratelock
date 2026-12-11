@@ -1,5 +1,7 @@
 import type { Limiter, TokenBucketOptions, TokenBucketResult } from '@ratelock/core'
 import {
+    resolveCosts,
+    validateCost,
     validateTokenBucketOptions,
     withCache,
     withCircuitBreaker,
@@ -54,20 +56,29 @@ export async function tokenBucket(
     }
 
     let limiter: Limiter<TokenBucketResult> = {
-        async check(id: string): Promise<TokenBucketResult> {
+        async check(id: string, cost = 1): Promise<TokenBucketResult> {
+            validateCost(cost)
             const key = `${prefix}:${id}`
             const now = Date.now()
             let bucket = state.get(key)
 
             if (!bucket) {
-                bucket = { tokens: capacity - 1, lastRefill: now }
+                if (cost > capacity) {
+                    return {
+                        allowed: false,
+                        remaining: capacity,
+                        tokens: capacity,
+                        refillTime: Math.ceil(((cost - capacity) / refillRate) * 1000),
+                    }
+                }
+                bucket = { tokens: capacity - cost, lastRefill: now }
                 state.set(key, bucket)
                 evictOverflow()
                 if (++ops % 100 === 0) sweep()
                 return {
                     allowed: true,
-                    remaining: capacity - 1,
-                    tokens: capacity - 1,
+                    remaining: capacity - cost,
+                    tokens: capacity - cost,
                     refillTime: 0,
                 }
             }
@@ -75,8 +86,8 @@ export async function tokenBucket(
             const elapsed = (now - bucket.lastRefill) / 1000
             const refilled = Math.min(capacity, bucket.tokens + elapsed * refillRate)
 
-            if (refilled >= 1) {
-                bucket.tokens = refilled - 1
+            if (refilled >= cost) {
+                bucket.tokens = refilled - cost
                 bucket.lastRefill = now
                 state.delete(key)
                 state.set(key, bucket)
@@ -96,18 +107,26 @@ export async function tokenBucket(
                 allowed: false,
                 remaining: Math.floor(refilled),
                 tokens: Math.floor(refilled),
-                refillTime: Math.ceil(((1 - refilled) / refillRate) * 1000),
+                refillTime: Math.ceil(((cost - refilled) / refillRate) * 1000),
             }
         },
 
-        checkBatch(ids: string[]): Promise<TokenBucketResult[]> {
-            return Promise.all(ids.map(id => limiter.check(id)))
+        async checkBatch(ids: string[], costs?: number[]): Promise<TokenBucketResult[]> {
+            const resolved = resolveCosts(ids.length, costs)
+            return Promise.all(ids.map((id, i) => limiter.check(id, resolved[i])))
         },
-        async peek(id: string): Promise<TokenBucketResult> {
+        async peek(id: string, cost = 1): Promise<TokenBucketResult> {
+            validateCost(cost)
             const key = `${prefix}:${id}`
             const bucket = state.get(key)
             if (!bucket) {
-                return { allowed: true, remaining: capacity, tokens: capacity, refillTime: 0 }
+                const allowed = cost <= capacity
+                return {
+                    allowed,
+                    remaining: capacity,
+                    tokens: capacity,
+                    refillTime: allowed ? 0 : Math.ceil(((cost - capacity) / refillRate) * 1000),
+                }
             }
             const now = Date.now()
             const refilled = Math.min(
@@ -116,12 +135,12 @@ export async function tokenBucket(
             )
             state.delete(key)
             state.set(key, bucket)
-            const allowed = refilled >= 1
+            const allowed = refilled >= cost
             return {
                 allowed,
                 remaining: Math.floor(refilled),
                 tokens: Math.floor(refilled),
-                refillTime: allowed ? 0 : Math.ceil(((1 - refilled) / refillRate) * 1000),
+                refillTime: allowed ? 0 : Math.ceil(((cost - refilled) / refillRate) * 1000),
             }
         },
 

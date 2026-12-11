@@ -73,9 +73,17 @@ export class MockRedisClient implements RedisClientLike {
                 const zset = this.zsets.get(key)
                 const elements = zset ? zset.elements.filter(el => el.score > now - windowMs) : []
                 if (zset) zset.elements = elements
+                const cost = parseInt(args[2] ?? '1', 10)
                 const count = elements.length
                 const oldestTs = elements.length > 0 ? elements[0]!.score : now - windowMs
-                return [count < limit ? 1 : 0, count, Math.max(0, limit - count), 0, oldestTs, now]
+                return [
+                    count + cost <= limit ? 1 : 0,
+                    count,
+                    Math.max(0, limit - count),
+                    0,
+                    oldestTs,
+                    now,
+                ]
             }
             if (normalized.includes('HMGET')) {
                 // Token peek
@@ -89,24 +97,26 @@ export class MockRedisClient implements RedisClientLike {
                     capacity,
                     tokens + ((now - lastRefill) / 1000) * refillRate
                 )
-                const allowed = refilled >= 1 ? 1 : 0
+                const cost = parseInt(args[2] ?? '1', 10)
+                const allowed = refilled >= cost ? 1 : 0
                 const refillTime =
-                    allowed === 1 ? 0 : Math.ceil(((1 - refilled) / refillRate) * 1000)
+                    allowed === 1 ? 0 : Math.ceil(((cost - refilled) / refillRate) * 1000)
                 return [allowed, Math.floor(refilled), refillTime]
             }
             if (normalized.includes('startKey')) {
                 // Individual peek
                 const windowMs = parseInt(args[0]!, 10)
                 const limit = parseInt(args[1]!, 10)
+                const cost = parseInt(args[2] ?? '1', 10)
                 const startRow = this.store.get(keys[0]!)
                 const start = startRow ? parseInt(startRow.value, 10) : NaN
                 if (!startRow || now >= start + windowMs) {
-                    return [1, 0, limit, now + windowMs]
+                    return [cost <= limit ? 1 : 0, 0, limit, now + windowMs]
                 }
                 const countRow = this.store.get(keys[1]!)
                 const current = countRow ? parseInt(countRow.value, 10) : 0
                 return [
-                    current < limit ? 1 : 0,
+                    current + cost <= limit ? 1 : 0,
                     current,
                     Math.max(0, limit - current),
                     start + windowMs,
@@ -118,9 +128,16 @@ export class MockRedisClient implements RedisClientLike {
             const limit = parseInt(args[1]!, 10)
             const windowStart = Math.floor(now / windowMs) * windowMs
             const ttl = windowStart + windowMs - now
+            const cost = parseInt(args[2] ?? '1', 10)
             const row = this.store.get(key)
             const current = row ? parseInt(row.value, 10) : 0
-            return [current < limit ? 1 : 0, current, Math.max(0, limit - current), ttl, now]
+            return [
+                current + cost <= limit ? 1 : 0,
+                current,
+                Math.max(0, limit - current),
+                ttl,
+                now,
+            ]
         }
 
         // 1. Fixed Window script
@@ -132,18 +149,23 @@ export class MockRedisClient implements RedisClientLike {
 
             this.cleanExpired(now)
 
+            const cost = parseInt(args[2] ?? '1', 10)
             const windowStart = Math.floor(now / windowMs) * windowMs
             const ttl = windowStart + windowMs - now
 
-            if (!this.store.has(key)) {
-                this.store.set(key, { value: '0', expiresAt: now + ttl })
+            const existing = this.store.get(key)
+            let current = existing ? parseInt(existing.value, 10) : 0
+            const allowed = current + cost <= limit ? 1 : 0
+            if (allowed === 1) {
+                if (!existing) {
+                    this.store.set(key, { value: '0', expiresAt: now + ttl })
+                }
+                current += cost
+                this.store.set(key, {
+                    value: current.toString(),
+                    expiresAt: this.store.get(key)!.expiresAt,
+                })
             }
-
-            const currentRecord = this.store.get(key)!
-            const current = parseInt(currentRecord.value, 10) + 1
-            this.store.set(key, { value: current.toString(), expiresAt: currentRecord.expiresAt })
-
-            const allowed = current <= limit ? 1 : 0
             const remaining = Math.max(0, limit - current)
 
             return [allowed, current, remaining, ttl, now]
@@ -166,19 +188,22 @@ export class MockRedisClient implements RedisClientLike {
             const zset = this.zsets.get(key)!
             zset.elements = zset.elements.filter(el => el.score > now - windowMs)
 
+            const cost = parseInt(args[3] ?? '1', 10)
             const current = zset.elements.length
-            const allowed = current < limit ? 1 : 0
-            const remaining = Math.max(0, limit - current - (allowed === 1 ? 1 : 0))
+            const allowed = current + cost <= limit ? 1 : 0
+            const remaining = Math.max(0, limit - current - (allowed === 1 ? cost : 0))
 
             if (allowed === 1) {
-                zset.elements.push({ member: `${now}:${uid}`, score: now })
+                for (let i = 1; i <= cost; i++) {
+                    zset.elements.push({ member: `${now}:${uid}:${i}`, score: now })
+                }
                 zset.expiresAt = now + windowMs
             }
 
             const ttl = zset.expiresAt - now
             const oldestTs = zset.elements.length > 0 ? zset.elements[0]!.score : now - windowMs
 
-            return [allowed, current + (allowed === 1 ? 1 : 0), remaining, ttl, oldestTs, now]
+            return [allowed, current + (allowed === 1 ? cost : 0), remaining, ttl, oldestTs, now]
         }
 
         // 3. Token Bucket script
@@ -208,9 +233,10 @@ export class MockRedisClient implements RedisClientLike {
             const tokensToAdd = timeElapsed * refillRate
             let tokens = Math.min(capacity, existingTokens + tokensToAdd)
 
-            const allowed = tokens >= 1 ? 1 : 0
+            const cost = parseInt(args[3] ?? '1', 10)
+            const allowed = tokens >= cost ? 1 : 0
             if (allowed === 1) {
-                tokens = tokens - 1
+                tokens = tokens - cost
             }
 
             hash.fields.tokens = tokens.toString()
@@ -218,8 +244,12 @@ export class MockRedisClient implements RedisClientLike {
             hash.expiresAt = now + 3600000
 
             let timeUntilNext = 0
-            if (tokens < 1) {
-                timeUntilNext = Math.ceil(((1 - tokens) / refillRate) * 1000)
+            if (allowed === 1) {
+                if (tokens < 1) {
+                    timeUntilNext = Math.ceil(((1 - tokens) / refillRate) * 1000)
+                }
+            } else {
+                timeUntilNext = Math.ceil(((cost - tokens) / refillRate) * 1000)
             }
 
             return [allowed, Math.floor(tokens), timeUntilNext]
@@ -235,22 +265,34 @@ export class MockRedisClient implements RedisClientLike {
 
             this.cleanExpired(now)
 
-            let start = this.store.has(startKey)
-                ? parseInt(this.store.get(startKey)!.value, 10)
-                : null
-
-            if (start === null) {
+            const cost = parseInt(args[2] ?? '1', 10)
+            const startRow = this.store.get(startKey)
+            const storedStart = startRow ? parseInt(startRow.value, 10) : null
+            let start: number
+            let fresh: boolean
+            if (storedStart === null || now >= storedStart + windowMs) {
                 start = now
-                this.store.set(startKey, { value: start.toString(), expiresAt: now + windowMs })
+                fresh = true
             } else {
-                if (now >= start + windowMs) {
-                    start = now
-                    this.store.set(startKey, {
-                        value: start.toString(),
-                        expiresAt: now + windowMs,
-                    })
-                    this.store.delete(countKey)
-                }
+                start = storedStart
+                fresh = false
+            }
+
+            let current = 0
+            if (!fresh) {
+                const countRow = this.store.get(countKey)
+                current = countRow ? parseInt(countRow.value, 10) : 0
+            }
+
+            // Fit-or-nothing: denied checks write nothing (see Lua).
+            if (current + cost > limit) {
+                return [0, current, Math.max(0, limit - current), start + windowMs]
+            }
+
+            if (fresh) {
+                this.store.set(startKey, { value: start.toString(), expiresAt: now + windowMs })
+                this.store.delete(countKey)
+                current = 0
             }
 
             let ttlMs = start + windowMs - now
@@ -261,22 +303,13 @@ export class MockRedisClient implements RedisClientLike {
             }
 
             const countRecord = this.store.get(countKey)!
-            let current = parseInt(countRecord.value, 10) + 1
+            current += cost
             this.store.set(countKey, {
                 value: current.toString(),
                 expiresAt: countRecord.expiresAt,
             })
 
-            const allowed = current <= limit ? 1 : 0
-            if (allowed === 0) {
-                current = current - 1
-                this.store.set(countKey, {
-                    value: current.toString(),
-                    expiresAt: countRecord.expiresAt,
-                })
-            }
-
-            return [allowed, current, Math.max(0, limit - current), start + windowMs]
+            return [1, current, Math.max(0, limit - current), start + windowMs]
         }
 
         throw new Error(`Unsupported Mock Lua Script: ${normalized}`)

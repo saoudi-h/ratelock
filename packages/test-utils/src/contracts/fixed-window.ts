@@ -158,5 +158,67 @@ export function fixedWindowContract(createLimiter: FixedWindowFactory): void {
             await expect(steadyLimiter.delete!('fw-never-seen')).resolves.toBeUndefined()
             await steadyLimiter.destroy?.()
         })
+
+        it('cost consumes multiple quota units at once', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const r = await steadyLimiter.check('fw-cost', 3)
+            expect(r.allowed).toBe(true)
+            expect(r.remaining).toBe(2)
+            const r2 = await steadyLimiter.check('fw-cost', 2)
+            expect(r2.allowed).toBe(true)
+            expect(r2.remaining).toBe(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('a cost that does not fit is denied and consumes nothing', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const oversized = await steadyLimiter.check('fw-cost-fit', 6)
+            expect(oversized.allowed).toBe(false)
+            expect(oversized.remaining).toBe(5)
+            await steadyLimiter.check('fw-cost-fit', 3)
+            const denied = await steadyLimiter.check('fw-cost-fit', 3)
+            expect(denied.allowed).toBe(false)
+            expect(denied.remaining).toBe(2)
+            // The denial consumed nothing: the quota is still there to take.
+            const peeked = await steadyLimiter.peek!('fw-cost-fit')
+            expect(peeked.remaining).toBe(2)
+            const fits = await steadyLimiter.check('fw-cost-fit', 2)
+            expect(fits.allowed).toBe(true)
+            expect(fits.remaining).toBe(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('peek with a cost reports whether that cost would fit', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const peek = steadyLimiter.peek!
+            expect((await peek('fw-peek-cost', 5)).allowed).toBe(true)
+            expect((await peek('fw-peek-cost', 6)).allowed).toBe(false)
+            expect((await peek('fw-peek-cost', 6)).remaining).toBe(5)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('checkBatch applies per-identifier costs', async () => {
+            const steadyLimiter = await createLimiter({ limit: 5, windowMs: 60_000 })
+            const results = await steadyLimiter.checkBatch(['fw-batch-a', 'fw-batch-b'], [2, 4])
+            expect(results[0]!.allowed).toBe(true)
+            expect(results[0]!.remaining).toBe(3)
+            expect(results[1]!.allowed).toBe(true)
+            expect(results[1]!.remaining).toBe(1)
+            const dup = await steadyLimiter.checkBatch(['fw-batch-dup', 'fw-batch-dup'], [2, 3])
+            expect(dup[0]!.allowed).toBe(true)
+            expect(dup[0]!.remaining).toBe(3)
+            expect(dup[1]!.allowed).toBe(true)
+            expect(dup[1]!.remaining).toBe(0)
+            await steadyLimiter.destroy?.()
+        })
+
+        it('rejects invalid costs', async () => {
+            for (const bad of [0, -1, 1.5, Number.NaN]) {
+                await expect(limiter.check('fw-bad-cost', bad)).rejects.toThrow(RangeError)
+            }
+            await expect(limiter.peek!('fw-bad-cost', 0)).rejects.toThrow(RangeError)
+            await expect(limiter.checkBatch(['a', 'b'], [1])).rejects.toThrow(RangeError)
+            await expect(limiter.checkBatch(['a'], [0])).rejects.toThrow(RangeError)
+        })
     })
 }

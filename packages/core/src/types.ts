@@ -1,16 +1,26 @@
 /** A rate limiter instance capable of checking and batch-checking identifiers. */
 export interface Limiter<T> {
-    /** Check whether the given identifier is allowed under the rate limit. */
-    check(id: string): Promise<T>
-    /** Check multiple identifiers in a single call. */
-    checkBatch(ids: string[]): Promise<T[]>
+    /**
+     * Check whether the given identifier is allowed under the rate limit.
+     *
+     * `cost` is how much quota this check consumes (default 1). It must be a
+     * positive integer. When the remaining quota is smaller than `cost`, the
+     * check is denied and nothing is consumed.
+     */
+    check(id: string, cost?: number): Promise<T>
+    /**
+     * Check multiple identifiers in a single call. `costs`, when given, is
+     * parallel to `ids` (same length) and carries each identifier's cost.
+     */
+    checkBatch(ids: string[], costs?: number[]): Promise<T[]>
     /**
      * Return the current result for the given identifier without consuming
-     * any quota. `allowed` reports whether a `check()` right now would pass,
-     * and `remaining`/`tokens` reflect the state before this call. Optional:
-     * present on all built-in engine limiters.
+     * any quota. `allowed` reports whether a `check()` with the given cost
+     * (default 1) right now would pass, and `remaining`/`tokens` reflect the
+     * state before this call. Optional: present on all built-in engine
+     * limiters.
      */
-    peek?(id: string): Promise<T>
+    peek?(id: string, cost?: number): Promise<T>
     /**
      * Delete all stored state for the given identifier. The next `check()`
      * starts from a fresh quota. Deleting an unknown identifier is a no-op.

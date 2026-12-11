@@ -1,4 +1,5 @@
 import type { Limiter, RetryConfig } from './types'
+import { resolveCosts, validateCost } from './validate'
 
 /**
  * Decorates a rate limiter with a Retry resilience policy.
@@ -15,11 +16,13 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
     const baseDelayMs = config.baseDelayMs ?? 100
     const maxDelayMs = config.maxDelayMs ?? 2000
 
-    const retry = async (id: string): Promise<T> => {
+    const retry = async (id: string, cost?: number): Promise<T> => {
+        // Invalid costs fail fast: retrying a programming error is pointless.
+        if (cost !== undefined) validateCost(cost)
         let lastError: unknown
         for (let attempt = 0; attempt < config.maxAttempts; attempt++) {
             try {
-                return await limiter.check(id)
+                return await limiter.check(id, cost)
             } catch (err) {
                 lastError = err
                 if (config.shouldRetry && !config.shouldRetry(err)) throw err
@@ -32,11 +35,12 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
         throw lastError
     }
 
-    const retryBatch = async (ids: string[]): Promise<T[]> => {
+    const retryBatch = async (ids: string[], costs?: number[]): Promise<T[]> => {
+        resolveCosts(ids.length, costs)
         let lastError: unknown
         for (let attempt = 0; attempt < config.maxAttempts; attempt++) {
             try {
-                return await limiter.checkBatch(ids)
+                return await limiter.checkBatch(ids, costs)
             } catch (err) {
                 lastError = err
                 if (config.shouldRetry && !config.shouldRetry(err)) throw err
@@ -50,11 +54,12 @@ export function withRetry<T>(limiter: Limiter<T>, config: RetryConfig): Limiter<
     }
 
     // peek/delete are idempotent, so the same retry policy applies safely.
-    const retryPeek = async (id: string): Promise<T> => {
+    const retryPeek = async (id: string, cost?: number): Promise<T> => {
+        if (cost !== undefined) validateCost(cost)
         let lastError: unknown
         for (let attempt = 0; attempt < config.maxAttempts; attempt++) {
             try {
-                return await limiter.peek!(id)
+                return await limiter.peek!(id, cost)
             } catch (err) {
                 lastError = err
                 if (config.shouldRetry && !config.shouldRetry(err)) throw err

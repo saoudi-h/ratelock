@@ -1,3 +1,5 @@
+import { resolveCosts, validateCost } from '@ratelock/core'
+
 import { TABLE, buildKey, buildPeekResult, buildResult } from './shared'
 
 type LogRow = {
@@ -22,7 +24,7 @@ function isAllowed(v: unknown): boolean {
  * INSERT, return oldest timestamp + whether the INSERT happened. The window
  * clock is the database server (`clock_timestamp()`), matching Redis `TIME`.
  */
-const SQL_CHECK = (sql: any, key: string, windowMs: number, limit: number) => sql`
+const SQL_CHECK = (sql: any, key: string, windowMs: number, limit: number, cost: number) => sql`
 WITH clock AS (
   SELECT clock_timestamp() AS now_ts
 ),
@@ -40,13 +42,14 @@ oldest AS (
 ins AS (
   INSERT INTO ${sql(TABLE)} (key, ts, expires_at)
   SELECT ${key}, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + (${windowMs}::double precision * interval '1 millisecond') * 2
-  WHERE (SELECT cnt FROM remain) < ${limit}
+  FROM generate_series(1, ${cost}::int)
+  WHERE (SELECT cnt FROM remain) + ${cost}::int <= ${limit}::int
   RETURNING 1
 )
 SELECT
   EXISTS (SELECT 1 FROM ins) AS allowed,
   GREATEST(0, ${limit} - (SELECT cnt FROM remain)
-    - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 1 ELSE 0 END))::int AS remaining,
+    - (CASE WHEN EXISTS (SELECT 1 FROM ins) THEN ${cost}::int ELSE 0 END))::int AS remaining,
   COALESCE(
     (extract(epoch FROM (SELECT ts FROM oldest)) * 1000)::bigint,
     CASE WHEN EXISTS (SELECT 1 FROM ins)
@@ -58,15 +61,21 @@ SELECT
 `
 
 /** Batch variant: one round-trip for N ids via unnest with ordinality. */
-const SQL_CHECK_BATCH = (sql: any, keys: string[], windowMs: number, limit: number) => sql`
+const SQL_CHECK_BATCH = (
+    sql: any,
+    keys: string[],
+    windowMs: number,
+    limit: number,
+    costs: number[]
+) => sql`
 WITH clock AS (
   SELECT clock_timestamp() AS now_ts
 ),
 input AS (
-  SELECT * FROM unnest(${keys}::text[]) WITH ORDINALITY AS t(key, ord)
+  SELECT * FROM unnest(${keys}::text[], ${costs}::int[]) WITH ORDINALITY AS t(key, cost, ord)
 ),
 remain AS (
-  SELECT i.ord, count(*)::int AS cnt
+  SELECT i.ord, count(s.ts)::int AS cnt
   FROM input i
   LEFT JOIN ${sql(TABLE)} s
     ON s.key = i.key AND s.ts > (SELECT now_ts FROM clock) - (${windowMs}::double precision * interval '1 millisecond')
@@ -82,15 +91,15 @@ oldest AS (
 ins AS (
   INSERT INTO ${sql(TABLE)} (key, ts, expires_at)
   SELECT i.key, (SELECT now_ts FROM clock), (SELECT now_ts FROM clock) + (${windowMs}::double precision * interval '1 millisecond') * 2
-  FROM input i
-  WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) < ${limit}
+  FROM input i, generate_series(1, i.cost)
+  WHERE (SELECT cnt FROM remain r WHERE r.ord = i.ord) + i.cost <= ${limit}
   RETURNING key
 )
 SELECT
   i.ord,
   EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) AS allowed,
   GREATEST(0, ${limit} - COALESCE((SELECT cnt FROM remain r WHERE r.ord = i.ord), 0)
-    - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN 1 ELSE 0 END))::int AS remaining,
+    - (CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key) THEN i.cost ELSE 0 END))::int AS remaining,
   COALESCE(
     (SELECT oldest_ts_ms FROM oldest o WHERE o.ord = i.ord),
     CASE WHEN EXISTS (SELECT 1 FROM ins WHERE ins.key = i.key)
@@ -104,25 +113,27 @@ ORDER BY i.ord
 `
 
 export function createPostgresCheck(sql: any, prefix: string, windowMs: number, limit: number) {
-    return async function check(id: string) {
+    return async function check(id: string, cost = 1) {
+        validateCost(cost)
         const key = buildKey(prefix, id)
         // Serialize count+insert per key inside a transaction: concurrent
         // READ COMMITTED statements would otherwise both read count < limit
         // from the same snapshot and both insert.
         return sql.begin(async (tx: any) => {
             await tx`SELECT pg_advisory_xact_lock(hashtext(${key}))`
-            const rows: LogRow[] = await SQL_CHECK(tx, key, windowMs, limit)
+            const rows: LogRow[] = await SQL_CHECK(tx, key, windowMs, limit, cost)
             const row = rows[0]!
             const allowed = isAllowed(row.allowed)
             const remaining = Number(row.remaining)
             const oldestTs = Number(row.oldest_ts_ms)
             return buildResult(
-                limit - remaining - (allowed ? 1 : 0),
+                limit - remaining - (allowed ? cost : 0),
                 oldestTs,
                 Number(row.now_ms),
                 windowMs,
                 limit,
-                allowed
+                allowed,
+                cost
             )
         })
     }
@@ -134,7 +145,8 @@ export function createPostgresCheckBatch(
     windowMs: number,
     limit: number
 ) {
-    return async function checkBatch(ids: string[]) {
+    return async function checkBatch(ids: string[], costs?: number[]) {
+        const resolved = resolveCosts(ids.length, costs)
         if (ids.length === 0) return []
         const keys = ids.map(id => buildKey(prefix, id))
         if (new Set(keys).size !== keys.length) {
@@ -143,7 +155,7 @@ export function createPostgresCheckBatch(
             // same pre-insert snapshot instead of accumulating per occurrence.
             const check = createPostgresCheck(sql, prefix, windowMs, limit)
             const results: Awaited<ReturnType<typeof check>>[] = []
-            for (const id of ids) results.push(await check(id))
+            for (let i = 0; i < ids.length; i++) results.push(await check(ids[i]!, resolved[i]))
             return results
         }
         return sql.begin(async (tx: any) => {
@@ -155,19 +167,22 @@ export function createPostgresCheckBatch(
                 tx,
                 keys,
                 windowMs,
-                limit
+                limit,
+                resolved
             )
-            return rows.map(row => {
+            return rows.map((row, i) => {
                 const allowed = isAllowed(row.allowed)
                 const remaining = Number(row.remaining)
                 const oldestTs = Number(row.oldest_ts_ms)
+                const cost = resolved[i]!
                 return buildResult(
-                    limit - remaining - (allowed ? 1 : 0),
+                    limit - remaining - (allowed ? cost : 0),
                     oldestTs,
                     Number(row.now_ms),
                     windowMs,
                     limit,
-                    allowed
+                    allowed,
+                    cost
                 )
             })
         })
@@ -175,7 +190,8 @@ export function createPostgresCheckBatch(
 }
 
 export function createPostgresPeek(sql: any, prefix: string, windowMs: number, limit: number) {
-    return async function peek(id: string) {
+    return async function peek(id: string, cost = 1) {
+        validateCost(cost)
         const key = buildKey(prefix, id)
         const rows = await sql`
             WITH clock AS (
@@ -195,7 +211,8 @@ export function createPostgresPeek(sql: any, prefix: string, windowMs: number, l
             Number(row.oldest_ts_ms),
             Number(row.now_ms),
             windowMs,
-            limit
+            limit,
+            cost
         )
     }
 }

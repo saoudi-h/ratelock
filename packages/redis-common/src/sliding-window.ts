@@ -2,6 +2,8 @@ import {
     type Limiter,
     type SlidingWindowOptions,
     type SlidingWindowResult,
+    resolveCosts,
+    validateCost,
     validateSlidingWindowOptions,
 } from '@ratelock/core'
 
@@ -16,19 +18,23 @@ const LUA = `
   local uid = ARGV[3]
   local time = redis.call('TIME')
   local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+  local cost = tonumber(ARGV[4]) or 1
   redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
   local current = redis.call('ZCARD', key)
-  local allowed = current < limit and 1 or 0
-  local remaining = math.max(0, limit - current - (allowed == 1 and 1 or 0))
+  -- Fit-or-nothing: all cost entries are added only when they fit.
+  local allowed = current + cost <= limit and 1 or 0
+  local remaining = math.max(0, limit - current - (allowed == 1 and cost or 0))
   if allowed == 1 then
-    redis.call('ZADD', key, now, now .. ':' .. uid)
+    for i = 1, cost do
+      redis.call('ZADD', key, now, now .. ':' .. uid .. ':' .. i)
+    end
     redis.call('PEXPIRE', key, window)
   end
   local ttl = redis.call('PTTL', key)
   if ttl == -1 or ttl == -2 then ttl = window end
   local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
   local oldest_ts = #oldest > 0 and tonumber(oldest[2]) or (now - window)
-  return {allowed, current + (allowed == 1 and 1 or 0), remaining, ttl, oldest_ts, now}
+  return {allowed, current + (allowed == 1 and cost or 0), remaining, ttl, oldest_ts, now}
 `
 
 const LUA_PEEK = `
@@ -45,7 +51,8 @@ const LUA_PEEK = `
   local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
   local oldest_ts = now - window
   if oldest[2] then oldest_ts = tonumber(oldest[2]) end
-  local allowed = count < limit and 1 or 0
+  local cost = tonumber(ARGV[3]) or 1
+  local allowed = count + cost <= limit and 1 or 0
   local remaining = math.max(0, limit - count)
   return {allowed, count, remaining, 0, oldest_ts, now}
 `
@@ -64,10 +71,16 @@ export async function createSlidingWindow<
     const deleteScript = createScriptRunner(client, LUA_DELETE)
 
     const limiter: Limiter<SlidingWindowResult> = {
-        async check(id: string): Promise<SlidingWindowResult> {
+        async check(id: string, cost = 1): Promise<SlidingWindowResult> {
+            validateCost(cost)
             const raw = await script.execute({
                 keys: [`${prefix}:${id}`],
-                args: [windowMs.toString(), limit.toString(), (uidCounter++).toString(36)],
+                args: [
+                    windowMs.toString(),
+                    limit.toString(),
+                    (uidCounter++).toString(36),
+                    cost.toString(),
+                ],
             })
             const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
             const windowStart = Number(result[4])
@@ -86,11 +99,17 @@ export async function createSlidingWindow<
             }
         },
 
-        async checkBatch(ids: string[]): Promise<SlidingWindowResult[]> {
+        async checkBatch(ids: string[], costs?: number[]): Promise<SlidingWindowResult[]> {
+            const resolved = resolveCosts(ids.length, costs)
             const results = await script.executeBatch(
-                ids.map(id => ({
+                ids.map((id, i) => ({
                     keys: [`${prefix}:${id}`],
-                    args: [windowMs.toString(), limit.toString(), (uidCounter++).toString(36)],
+                    args: [
+                        windowMs.toString(),
+                        limit.toString(),
+                        (uidCounter++).toString(36),
+                        resolved[i]!.toString(),
+                    ],
                 }))
             )
 
@@ -108,10 +127,11 @@ export async function createSlidingWindow<
             })
         },
 
-        async peek(id: string): Promise<SlidingWindowResult> {
+        async peek(id: string, cost = 1): Promise<SlidingWindowResult> {
+            validateCost(cost)
             const raw = await peekScript.execute({
                 keys: [`${prefix}:${id}`],
-                args: [windowMs.toString(), limit.toString()],
+                args: [windowMs.toString(), limit.toString(), cost.toString()],
             })
             const result = raw as [unknown, unknown, unknown, unknown, unknown, unknown]
             const windowStart = Number(result[4])

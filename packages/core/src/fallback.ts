@@ -1,5 +1,6 @@
 import { RatelockError } from './errors'
 import type { BaseResult, FallbackPolicy, Limiter } from './types'
+import { resolveCosts, validateCost } from './validate'
 
 /**
  * Decorates a rate limiter with a Fallback resilience policy.
@@ -21,9 +22,12 @@ export function withFallback<T extends BaseResult>(
     policy: FallbackPolicy,
     defaults?: Partial<T>
 ): Limiter<T> {
-    const handle = async (id: string): Promise<T> => {
+    const handle = async (id: string, cost?: number): Promise<T> => {
+        // Validate outside the try: an invalid cost is a caller bug and
+        // must throw, not be converted into an allow/deny fallback result.
+        if (cost !== undefined) validateCost(cost)
         try {
-            return await limiter.check(id)
+            return await limiter.check(id, cost)
         } catch (err) {
             switch (policy) {
                 case 'allow':
@@ -39,9 +43,10 @@ export function withFallback<T extends BaseResult>(
         }
     }
 
-    const handleBatch = async (ids: string[]): Promise<T[]> => {
+    const handleBatch = async (ids: string[], costs?: number[]): Promise<T[]> => {
+        resolveCosts(ids.length, costs)
         try {
-            return await limiter.checkBatch(ids)
+            return await limiter.checkBatch(ids, costs)
         } catch (err) {
             switch (policy) {
                 case 'allow':
@@ -58,9 +63,10 @@ export function withFallback<T extends BaseResult>(
         }
     }
 
-    const handlePeek = async (id: string): Promise<T> => {
+    const handlePeek = async (id: string, cost?: number): Promise<T> => {
+        if (cost !== undefined) validateCost(cost)
         try {
-            return await limiter.peek!(id)
+            return await limiter.peek!(id, cost)
         } catch (err) {
             switch (policy) {
                 case 'allow':

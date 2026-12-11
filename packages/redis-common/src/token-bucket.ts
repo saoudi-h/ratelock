@@ -2,6 +2,8 @@ import {
     type Limiter,
     type TokenBucketOptions,
     type TokenBucketResult,
+    resolveCosts,
+    validateCost,
     validateTokenBucketOptions,
 } from '@ratelock/core'
 
@@ -14,6 +16,7 @@ const LUA = `
   local capacity = tonumber(ARGV[1])
   local refill_rate = tonumber(ARGV[2])
   local ttl_ms = tonumber(ARGV[3])
+  local cost = tonumber(ARGV[4])
 
   local time = redis.call('TIME')
   local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
@@ -24,17 +27,17 @@ const LUA = `
   local time_elapsed = (now - last_refill) / 1000
   local tokens_to_add = time_elapsed * refill_rate
   tokens = math.min(capacity, tokens + tokens_to_add)
-  local allowed = tokens >= 1 and 1 or 0
+  local allowed = tokens >= cost and 1 or 0
   local time_until_next = 0
   if allowed == 1 then
-    tokens = tokens - 1
+    tokens = tokens - cost
     redis.call('HMSET', key, 'tokens', tokens, 'last_refill', now)
     redis.call('PEXPIRE', key, ttl_ms)
     if tokens < 1 then
       time_until_next = math.ceil((1 - tokens) / refill_rate * 1000)
     end
   else
-    time_until_next = math.ceil((1 - tokens) / refill_rate * 1000)
+    time_until_next = math.ceil((cost - tokens) / refill_rate * 1000)
   end
   return {allowed, math.floor(tokens), time_until_next}
 `
@@ -53,10 +56,11 @@ const LUA_PEEK = `
   local last_refill = tonumber(bucket[2]) or now
   local time_elapsed = (now - last_refill) / 1000
   tokens = math.min(capacity, tokens + time_elapsed * refill_rate)
-  local allowed = tokens >= 1 and 1 or 0
+  local cost = tonumber(ARGV[3])
+  local allowed = tokens >= cost and 1 or 0
   local time_until_next = 0
   if allowed == 0 then
-    time_until_next = math.ceil((1 - tokens) / refill_rate * 1000)
+    time_until_next = math.ceil((cost - tokens) / refill_rate * 1000)
   end
   return {allowed, math.floor(tokens), time_until_next}
 `
@@ -78,10 +82,16 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
     const deleteScript = createScriptRunner(client, LUA_DELETE)
 
     const limiter: Limiter<TokenBucketResult> = {
-        async check(id: string): Promise<TokenBucketResult> {
+        async check(id: string, cost = 1): Promise<TokenBucketResult> {
+            validateCost(cost)
             const raw = await script.execute({
                 keys: [`${prefix}:${id}`],
-                args: [capacity.toString(), refillRate.toString(), ttlMs.toString()],
+                args: [
+                    capacity.toString(),
+                    refillRate.toString(),
+                    ttlMs.toString(),
+                    cost.toString(),
+                ],
             })
             const result = raw as [unknown, unknown, unknown]
             const tokens = Number(result[1])
@@ -94,11 +104,17 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
             }
         },
 
-        async checkBatch(ids: string[]): Promise<TokenBucketResult[]> {
+        async checkBatch(ids: string[], costs?: number[]): Promise<TokenBucketResult[]> {
+            const resolved = resolveCosts(ids.length, costs)
             const results = await script.executeBatch(
-                ids.map(id => ({
+                ids.map((id, i) => ({
                     keys: [`${prefix}:${id}`],
-                    args: [capacity.toString(), refillRate.toString(), ttlMs.toString()],
+                    args: [
+                        capacity.toString(),
+                        refillRate.toString(),
+                        ttlMs.toString(),
+                        resolved[i]!.toString(),
+                    ],
                 }))
             )
 
@@ -114,10 +130,11 @@ export async function createTokenBucket<Config extends TokenBucketOptions & Redi
             })
         },
 
-        async peek(id: string): Promise<TokenBucketResult> {
+        async peek(id: string, cost = 1): Promise<TokenBucketResult> {
+            validateCost(cost)
             const raw = await peekScript.execute({
                 keys: [`${prefix}:${id}`],
-                args: [capacity.toString(), refillRate.toString()],
+                args: [capacity.toString(), refillRate.toString(), cost.toString()],
             })
             const result = raw as [unknown, unknown, unknown]
             const tokens = Number(result[1])

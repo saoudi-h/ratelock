@@ -1,3 +1,5 @@
+import { resolveCosts, validateCost } from '@ratelock/core'
+
 import { TABLE, buildKey, buildResult, parseTokenRow } from './shared'
 
 // The refill clock is the database server (`clock_timestamp()`), matching
@@ -11,7 +13,8 @@ export function createPostgresCheck(
     // Expire once the bucket would have refilled completely (see redis-common).
     const ttlSeconds = Math.ceil(capacity / refillRate)
 
-    return async function check(id: string) {
+    return async function check(id: string, cost = 1) {
+        validateCost(cost)
         const key = buildKey(prefix, id)
         // Empty result: another transaction won the insert race and this one
         // inserted nothing (ON CONFLICT DO NOTHING). Retry reads the winner's row.
@@ -22,32 +25,39 @@ export function createPostgresCheck(
             ),
             existing AS (
               SELECT key, tokens, capacity, refill_rate, last_refill,
-                (LEAST(capacity, tokens + ((SELECT now_s FROM clock) - last_refill) * refill_rate) >= 1) as allowed
+                (LEAST(capacity, tokens + ((SELECT now_s FROM clock) - last_refill) * refill_rate) >= ${cost}::double precision) as allowed
               FROM ${sql(TABLE)} WHERE key = ${key} FOR UPDATE
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT ${key}, ${capacity} - 1, (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
-              WHERE NOT EXISTS (SELECT 1 FROM existing)
+              SELECT ${key}, (${capacity}::double precision - ${cost}::double precision), (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
+              WHERE NOT EXISTS (SELECT 1 FROM existing) AND ${cost} <= ${capacity}
               ON CONFLICT (key) DO NOTHING
               RETURNING tokens, capacity, refill_rate, last_refill, true as allowed
             ),
             updates AS (
               UPDATE ${sql(TABLE)} t
               SET
-                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - ${cost}::double precision ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
                 last_refill = (SELECT now_s FROM clock),
                 expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM existing e
               WHERE t.key = ${key}
               RETURNING t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
+            ),
+            virtual AS (
+              SELECT ${capacity}::double precision AS tokens, ${capacity}::int AS capacity, ${refillRate}::double precision AS refill_rate,
+                (SELECT now_s FROM clock) AS last_refill, false AS allowed
+              WHERE NOT EXISTS (SELECT 1 FROM existing)
+                AND NOT EXISTS (SELECT 1 FROM inserted)
+                AND ${cost}::int > ${capacity}::int
             )
-            SELECT * FROM inserted UNION ALL SELECT * FROM updates
+            SELECT * FROM inserted UNION ALL SELECT * FROM updates UNION ALL SELECT * FROM virtual
         `
 
             if (rows[0]) {
                 const { tokens, rate, allowed } = parseTokenRow(rows[0])
-                return buildResult(tokens, rate, allowed)
+                return buildResult(tokens, rate, allowed, cost)
             }
         }
         throw new Error(`token bucket check for key ${key} returned no row after 3 attempts`)
@@ -62,7 +72,8 @@ export function createPostgresCheckBatch(
 ) {
     const ttlSeconds = Math.ceil(capacity / refillRate)
 
-    return async function checkBatch(ids: string[]) {
+    return async function checkBatch(ids: string[], costs?: number[]) {
+        const resolved = resolveCosts(ids.length, costs)
         if (ids.length === 0) return []
         const keys = ids.map(id => buildKey(prefix, id))
         if (new Set(keys).size !== keys.length) {
@@ -71,7 +82,7 @@ export function createPostgresCheckBatch(
             // per-position results. Sequential keeps single-check semantics.
             const check = createPostgresCheck(sql, prefix, capacity, refillRate)
             const results: Awaited<ReturnType<typeof check>>[] = []
-            for (const id of ids) results.push(await check(id))
+            for (let i = 0; i < ids.length; i++) results.push(await check(ids[i]!, resolved[i]))
             return results
         }
 
@@ -80,33 +91,41 @@ export function createPostgresCheckBatch(
               SELECT EXTRACT(EPOCH FROM clock_timestamp()) AS now_s
             ),
             input AS (
-              SELECT unnest(${keys}::text[]) AS key
+              SELECT * FROM unnest(${keys}::text[], ${resolved}::int[]) AS t(key, cost)
             ),
             existing AS (
               SELECT t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill,
-                (LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) >= 1) as allowed
+                (LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) >= i.cost) as allowed
               FROM ${sql(TABLE)} t JOIN input i ON t.key = i.key
               FOR UPDATE
             ),
             inserted AS (
               INSERT INTO ${sql(TABLE)} (key, tokens, last_refill, capacity, refill_rate, expires_at)
-              SELECT i.key, ${capacity} - 1, (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
+              SELECT i.key, (${capacity}::double precision - i.cost), (SELECT now_s FROM clock), ${capacity}, ${refillRate}, TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
               FROM input i
-              WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key)
+              WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key) AND i.cost <= ${capacity}
               ON CONFLICT (key) DO NOTHING
               RETURNING key, tokens, capacity, refill_rate, last_refill, true as allowed
             ),
             updates AS (
               UPDATE ${sql(TABLE)} t
               SET
-                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - 1 ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
+                tokens = CASE WHEN e.allowed THEN LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) - i.cost ELSE LEAST(t.capacity, t.tokens + ((SELECT now_s FROM clock) - t.last_refill) * t.refill_rate) END,
                 last_refill = (SELECT now_s FROM clock),
                 expires_at = TO_TIMESTAMP((SELECT now_s FROM clock)) + (${ttlSeconds} * interval '1 second')
-              FROM existing e
+              FROM existing e JOIN input i ON i.key = e.key
               WHERE t.key = e.key
               RETURNING t.key, t.tokens, t.capacity, t.refill_rate, t.last_refill, e.allowed
+            ),
+            virtual AS (
+              SELECT i.key, ${capacity}::double precision AS tokens, ${capacity}::int AS capacity, ${refillRate}::double precision AS refill_rate,
+                (SELECT now_s FROM clock) AS last_refill, false AS allowed
+              FROM input i
+              WHERE NOT EXISTS (SELECT 1 FROM existing e WHERE e.key = i.key)
+                AND NOT EXISTS (SELECT 1 FROM inserted ins WHERE ins.key = i.key)
+                AND i.cost > ${capacity}
             )
-            SELECT * FROM inserted UNION ALL SELECT * FROM updates
+            SELECT * FROM inserted UNION ALL SELECT * FROM updates UNION ALL SELECT * FROM virtual
         `
 
         type BatchRow = {
@@ -125,9 +144,9 @@ export function createPostgresCheckBatch(
             const r = rowMap.get(keys[i]!)
             if (r) {
                 const { tokens, rate, allowed } = parseTokenRow(r)
-                results.push(buildResult(tokens, rate, allowed))
+                results.push(buildResult(tokens, rate, allowed, resolved[i]))
             } else {
-                results.push(await single(ids[i]!))
+                results.push(await single(ids[i]!, resolved[i]))
             }
         }
         return results
@@ -135,7 +154,8 @@ export function createPostgresCheckBatch(
 }
 
 export function createPostgresPeek(sql: any, prefix: string, capacity: number, refillRate: number) {
-    return async function peek(id: string) {
+    return async function peek(id: string, cost = 1) {
+        validateCost(cost)
         const key = buildKey(prefix, id)
         const rows = await sql`
             WITH clock AS (
@@ -148,7 +168,7 @@ export function createPostgresPeek(sql: any, prefix: string, capacity: number, r
         `
         const row = rows[0]!
         if (row.tokens == null) {
-            return buildResult(capacity, refillRate, true)
+            return buildResult(capacity, refillRate, cost <= capacity, cost)
         }
         const cap = Number(row.capacity)
         const rate = Number(row.refill_rate)
@@ -156,7 +176,7 @@ export function createPostgresPeek(sql: any, prefix: string, capacity: number, r
             cap,
             Number(row.tokens) + (Number(row.now_s) - Number(row.last_refill)) * rate
         )
-        return buildResult(refilled, rate, refilled >= 1)
+        return buildResult(refilled, rate, refilled >= cost, cost)
     }
 }
 

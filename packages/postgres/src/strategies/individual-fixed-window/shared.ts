@@ -25,10 +25,11 @@ export function buildResult(
     count: number,
     windowStartMs: number,
     windowMs: number,
-    limit: number
+    limit: number,
+    allowed: boolean
 ): IndividualFixedWindowCheckResult {
     return {
-        allowed: count <= limit,
+        allowed,
         remaining: Math.max(0, limit - count),
         reset: windowStartMs + windowMs,
     }

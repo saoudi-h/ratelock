@@ -23,6 +23,31 @@ export function validateSlidingWindowOptions(opts: { limit: number; windowMs: nu
  * Validate token-bucket limiter options.
  * @throws {RangeError} if `capacity` or `refillRate` are not positive finite numbers.
  */
+/**
+ * Validate a per-check cost.
+ * @throws {RangeError} if `cost` is not a positive integer.
+ */
+export function validateCost(cost: number): void {
+    if (!Number.isInteger(cost) || cost < 1) {
+        throw new RangeError(`cost must be a positive integer, got ${cost}`)
+    }
+}
+
+/**
+ * Normalize the optional parallel `costs` array of `checkBatch` into one
+ * validated cost per identifier (all 1s when `costs` is omitted).
+ * @throws {RangeError} if `costs` length differs from `ids` length or any
+ *   cost is not a positive integer.
+ */
+export function resolveCosts(count: number, costs?: number[]): number[] {
+    if (costs === undefined) return Array.from({ length: count }, () => 1)
+    if (costs.length !== count) {
+        throw new RangeError(`costs length (${costs.length}) must match ids length (${count})`)
+    }
+    for (const cost of costs) validateCost(cost)
+    return costs
+}
+
 export function validateTokenBucketOptions(opts: { capacity: number; refillRate: number }): void {
     if (!Number.isInteger(opts.capacity) || opts.capacity < 1) {
         throw new RangeError(`capacity must be a positive integer, got ${opts.capacity}`)

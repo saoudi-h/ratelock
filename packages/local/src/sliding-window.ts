@@ -1,5 +1,7 @@
 import type { Limiter, SlidingWindowOptions, SlidingWindowResult } from '@ratelock/core'
 import {
+    resolveCosts,
+    validateCost,
     validateSlidingWindowOptions,
     withCache,
     withCircuitBreaker,
@@ -52,7 +54,8 @@ export async function slidingWindow(
     }
 
     let limiter: Limiter<SlidingWindowResult> = {
-        async check(id: string): Promise<SlidingWindowResult> {
+        async check(id: string, cost = 1): Promise<SlidingWindowResult> {
+            validateCost(cost)
             const key = `${prefix}:${id}`
             const now = Date.now()
             const cutoff = now - windowMs
@@ -60,8 +63,11 @@ export async function slidingWindow(
             let timestamps = state.get(key) ?? []
             timestamps = timestamps.filter(ts => ts > cutoff)
 
-            const allowed = timestamps.length < limit
-            if (allowed) timestamps.push(now)
+            // Fit-or-nothing: cost entries are added only when they all fit.
+            const allowed = timestamps.length + cost <= limit
+            if (allowed) {
+                for (let i = 0; i < cost; i++) timestamps.push(now)
+            }
 
             // Refresh recency so active keys survive LRU eviction.
             state.delete(key)
@@ -70,7 +76,7 @@ export async function slidingWindow(
 
             if (++ops % 100 === 0) sweep()
 
-            const oldest = timestamps.length > 0 ? timestamps[0]! : now
+            const oldest = timestamps.length > 0 ? timestamps[0]! : cutoff
 
             return {
                 allowed,
@@ -81,10 +87,12 @@ export async function slidingWindow(
             }
         },
 
-        checkBatch(ids: string[]): Promise<SlidingWindowResult[]> {
-            return Promise.all(ids.map(id => limiter.check(id)))
+        async checkBatch(ids: string[], costs?: number[]): Promise<SlidingWindowResult[]> {
+            const resolved = resolveCosts(ids.length, costs)
+            return Promise.all(ids.map((id, i) => limiter.check(id, resolved[i])))
         },
-        async peek(id: string): Promise<SlidingWindowResult> {
+        async peek(id: string, cost = 1): Promise<SlidingWindowResult> {
+            validateCost(cost)
             const key = `${prefix}:${id}`
             const timestamps = state.get(key) ?? []
             const now = Date.now()
@@ -96,7 +104,7 @@ export async function slidingWindow(
                 state.set(key, timestamps)
             }
             return {
-                allowed: inWindow.length < limit,
+                allowed: inWindow.length + cost <= limit,
                 remaining: Math.max(0, limit - inWindow.length),
                 reset: oldest + windowMs,
                 windowStart: oldest,

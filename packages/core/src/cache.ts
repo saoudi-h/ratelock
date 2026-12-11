@@ -1,4 +1,5 @@
 import type { BaseResult, CacheConfig, Limiter } from './types'
+import { resolveCosts, validateCost } from './validate'
 
 type CacheEntry<T> = { value: T; expiresAt: number }
 
@@ -47,41 +48,57 @@ export function withCache<T>(limiter: Limiter<T>, config?: CacheConfig): Limiter
         cache.set(id, { value, expiresAt: Date.now() + config.ttlMs })
     }
 
+    // A denial at one cost says nothing about another cost, so entries are
+    // keyed by the (id, cost) pair. invalidate/delete evict every cost
+    // variant of the identifier. The JSON pair key cannot collide with a
+    // different identifier, whatever characters the id contains.
+    const keyFor = (id: string, cost: number): string => JSON.stringify([id, cost])
+    const evictId = (id: string): void => {
+        for (const key of cache.keys()) {
+            const parsed = JSON.parse(key) as [string, number]
+            if (parsed[0] === id) cache.delete(key)
+        }
+    }
+
     return {
-        async check(id: string): Promise<T> {
-            const cached = get(id)
+        async check(id: string, cost = 1): Promise<T> {
+            validateCost(cost)
+            const key = keyFor(id, cost)
+            const cached = get(key)
             if (cached) return cached
-            const result = await limiter.check(id)
+            const result = await limiter.check(id, cost)
             if (isDeniedResult(result)) {
-                set(id, result)
+                set(key, result)
             }
             return result
         },
-        async checkBatch(ids: string[]): Promise<T[]> {
+        async checkBatch(ids: string[], costs?: number[]): Promise<T[]> {
+            const resolved = resolveCosts(ids.length, costs)
             const results: T[] = Array.from({ length: ids.length }) as T[]
             const uncachedIndices: number[] = []
             const uncachedIds: string[] = []
+            const uncachedCosts: number[] = []
 
             for (let i = 0; i < ids.length; i++) {
                 const id = ids[i]!
-                const cached = get(id)
+                const cached = get(keyFor(id, resolved[i]!))
                 if (cached) {
                     results[i] = cached
                 } else {
                     uncachedIndices.push(i)
                     uncachedIds.push(id)
+                    uncachedCosts.push(resolved[i]!)
                 }
             }
 
             if (uncachedIds.length > 0) {
-                const freshResults = await limiter.checkBatch(uncachedIds)
+                const freshResults = await limiter.checkBatch(uncachedIds, uncachedCosts)
                 for (let j = 0; j < uncachedIds.length; j++) {
                     const idx = uncachedIndices[j]!
-                    const id = uncachedIds[j]!
                     const res = freshResults[j]!
                     results[idx] = res
                     if (isDeniedResult(res)) {
-                        set(id, res)
+                        set(keyFor(uncachedIds[j]!, uncachedCosts[j]!), res)
                     }
                 }
             }
@@ -89,15 +106,22 @@ export function withCache<T>(limiter: Limiter<T>, config?: CacheConfig): Limiter
             return results
         },
         invalidate(id: string): void {
-            cache.delete(id)
+            evictId(id)
         },
         // Peek bypasses the cache: it must report live backend state, and a
         // cached denial would be stale the moment quota frees up.
-        ...(limiter.peek ? { peek: (id: string) => limiter.peek!(id) } : {}),
+        ...(limiter.peek
+            ? {
+                  peek: (id: string, cost?: number): Promise<T> => {
+                      if (cost !== undefined) validateCost(cost)
+                      return limiter.peek!(id, cost)
+                  },
+              }
+            : {}),
         ...(limiter.delete
             ? {
                   delete: async (id: string): Promise<void> => {
-                      cache.delete(id)
+                      evictId(id)
                       await limiter.delete!(id)
                   },
               }

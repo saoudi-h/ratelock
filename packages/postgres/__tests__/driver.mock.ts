@@ -34,6 +34,11 @@ export class MockPgDriver implements PgDriver {
             return this.handleSingleDelete(normalized, params ?? []) as T[]
         }
 
+        // Pre-read SELECT ... FOR UPDATE (fixed/individual check first statement).
+        if (normalized.startsWith('SELECT') && normalized.includes('FOR UPDATE')) {
+            return this.handlePrev(normalized, params ?? []) as T[]
+        }
+
         // Async prune (cleanup.ts): DELETE FROM ratelock.sliding_window WHERE ts < cutoff
         if (normalized.startsWith('DELETE FROM') && !normalized.includes('WITH')) {
             return this.handlePrune(normalized, params ?? []) as T[]
@@ -155,6 +160,28 @@ export class MockPgDriver implements PgDriver {
         return []
     }
 
+    private handlePrev(sql: string, params: unknown[]): Row[] {
+        const keys = Array.isArray(params[0]) ? (params[0] as string[]) : [params[0] as string]
+        const out: Row[] = []
+        if (sql.includes('individual_fixed_window')) {
+            const table = this.getTable('individual_fixed_window')
+            for (const key of keys) {
+                const row = table.get(key)
+                if (row) out.push({ key, count: row.count, window_start: row.window_start })
+            }
+            return out
+        }
+        if (sql.includes('fixed_window')) {
+            const table = this.getTable('fixed_window')
+            for (const key of keys) {
+                const row = table.get(key)
+                if (row) out.push({ key, count: row.count, expires_at: row.expires_at })
+            }
+            return out
+        }
+        return []
+    }
+
     private handlePrune(sql: string, params: unknown[]): Row[] {
         if (sql.includes('sliding_window')) {
             const table = this.getTable('sliding_window_log')
@@ -173,7 +200,7 @@ export class MockPgDriver implements PgDriver {
         return []
     }
 
-    /** Log-based check: params = [key, windowMs, limit] (server clock simulated with Date.now()) */
+    /** Log-based check: params = [key, windowMs, limit, cost] (server clock simulated with Date.now()) */
     private handleSlidingLogCheck(_sql: string, params: unknown[]): Row[] {
         const key = params[0] as string
         const windowMs = params[1] as number
@@ -181,6 +208,7 @@ export class MockPgDriver implements PgDriver {
         const cutoffMs = nowMs - windowMs
         const expiresAtMs = nowMs + windowMs * 2
         const limit = params[2] as number
+        const cost = (params[3] as number) ?? 1
 
         const table = this.getTable('sliding_window_log')
         const entries: Row[] = []
@@ -190,7 +218,7 @@ export class MockPgDriver implements PgDriver {
             }
         }
         const count = entries.length
-        const allowed = count < limit
+        const allowed = count + cost <= limit
         const oldestTs =
             entries.length > 0
                 ? Math.min(...entries.map(r => r.ts as number))
@@ -198,20 +226,22 @@ export class MockPgDriver implements PgDriver {
                   ? nowMs
                   : cutoffMs
         if (allowed) {
-            const newId = this.nextId++
-            table.set(`${key}:${newId}`, { key, ts: nowMs, expires_at: expiresAtMs })
+            for (let i = 0; i < cost; i++) {
+                const newId = this.nextId++
+                table.set(`${key}:${newId}`, { key, ts: nowMs, expires_at: expiresAtMs })
+            }
         }
         return [
             {
                 allowed,
-                remaining: Math.max(0, limit - count - (allowed ? 1 : 0)),
+                remaining: Math.max(0, limit - count - (allowed ? cost : 0)),
                 oldest_ts_ms: oldestTs,
                 now_ms: nowMs,
             },
         ]
     }
 
-    /** Log-based batch: params = [keys[], windowMs, limit] (server clock simulated with Date.now()) */
+    /** Log-based batch: params = [keys[], windowMs, limit, costs[]] (server clock simulated with Date.now()) */
     private handleSlidingLogBatch(_sql: string, params: unknown[]): Row[] {
         const keys = params[0] as string[]
         const windowMs = params[1] as number
@@ -219,9 +249,11 @@ export class MockPgDriver implements PgDriver {
         const cutoffMs = nowMs - windowMs
         const expiresAtMs = nowMs + windowMs * 2
         const limit = params[2] as number
+        const costs = params[3] as number[] | undefined
 
         const table = this.getTable('sliding_window_log')
         return keys.map((key, ord) => {
+            const cost = costs?.[ord] ?? 1
             const entries: Row[] = []
             for (const row of table.values()) {
                 if ((row.key as string) === key && (row.ts as number) > cutoffMs) {
@@ -229,7 +261,7 @@ export class MockPgDriver implements PgDriver {
                 }
             }
             const count = entries.length
-            const allowed = count < limit
+            const allowed = count + cost <= limit
             const oldestTs =
                 entries.length > 0
                     ? Math.min(...entries.map(r => r.ts as number))
@@ -237,13 +269,15 @@ export class MockPgDriver implements PgDriver {
                       ? nowMs
                       : cutoffMs
             if (allowed) {
-                const newId = this.nextId++
-                table.set(`${key}:${newId}`, { key, ts: nowMs, expires_at: expiresAtMs })
+                for (let i = 0; i < cost; i++) {
+                    const newId = this.nextId++
+                    table.set(`${key}:${newId}`, { key, ts: nowMs, expires_at: expiresAtMs })
+                }
             }
             return {
                 ord: ord + 1,
                 allowed,
-                remaining: Math.max(0, limit - count - (allowed ? 1 : 0)),
+                remaining: Math.max(0, limit - count - (allowed ? cost : 0)),
                 oldest_ts_ms: oldestTs,
                 now_ms: nowMs,
             }
@@ -291,23 +325,28 @@ export class MockPgDriver implements PgDriver {
             const intervalStr = params[1] as string
             const windowMs =
                 typeof intervalStr === 'string' ? parseInt(intervalStr.split(' ')[0]!, 10) : 60000
-            return keys.flatMap(key => {
-                const res = this.individualFixedWindowUpsert(key, windowMs)
+            const limit = params[2] as number
+            const costs = params[3] as number[] | undefined
+            return keys.flatMap((key, i) => {
+                const res = this.individualFixedWindowUpsert(key, windowMs, limit, costs?.[i] ?? 1)
                 return res.map(r => ({ ...r, key }))
             })
         }
         if (sql.includes('fixed_window')) {
             const windowMs = 500
-            return keys.flatMap(key => {
-                const res = this.fixedWindowUpsert(key, windowMs)
+            const limit = params[2] as number
+            const costs = params[3] as number[] | undefined
+            return keys.flatMap((key, i) => {
+                const res = this.fixedWindowUpsert(key, windowMs, limit, costs?.[i] ?? 1)
                 return res.map(r => ({ ...r, key }))
             })
         }
         if (sql.includes('token_bucket')) {
             const capacity = params[1] as number
             const refillRate = params[2] as number
-            return keys.flatMap(key => {
-                const res = this.tokenBucketUpsert(key, capacity, refillRate)
+            const costs = params[4] as number[] | undefined
+            return keys.flatMap((key, i) => {
+                const res = this.tokenBucketUpsert(key, capacity, refillRate, costs?.[i] ?? 1)
                 return res.map(r => ({ ...r, key }))
             })
         }
@@ -322,22 +361,32 @@ export class MockPgDriver implements PgDriver {
             const intervalStr = params[1] as string
             const windowMs =
                 typeof intervalStr === 'string' ? parseInt(intervalStr.split(' ')[0]!, 10) : 60000
-            return this.individualFixedWindowUpsert(key, windowMs)
+            return this.individualFixedWindowUpsert(
+                key,
+                windowMs,
+                params[2] as number,
+                (params[3] as number) ?? 1
+            )
         }
         if (sql.includes('fixed_window')) {
             const windowMs = 500
-            return this.fixedWindowUpsert(key, windowMs)
+            return this.fixedWindowUpsert(
+                key,
+                windowMs,
+                params[2] as number,
+                (params[3] as number) ?? 1
+            )
         }
         if (sql.includes('token_bucket')) {
             const capacity = params[1] as number
             const refillRate = params[2] as number
-            return this.tokenBucketUpsert(key, capacity, refillRate)
+            return this.tokenBucketUpsert(key, capacity, refillRate, (params[4] as number) ?? 1)
         }
 
         return []
     }
 
-    private fixedWindowUpsert(key: string, windowMs: number): Row[] {
+    private fixedWindowUpsert(key: string, windowMs: number, limit: number, cost = 1): Row[] {
         const table = this.getTable('fixed_window')
         const now = Date.now()
         const windowStart = Math.floor(now / windowMs) * windowMs
@@ -345,30 +394,44 @@ export class MockPgDriver implements PgDriver {
         const existing = table.get(key)
 
         if (!existing || (existing.expires_at as number) <= now) {
-            table.set(key, { count: 1, expires_at: expiresAt })
-            return [{ count: 1, reset_ms: expiresAt }]
+            const count = cost <= limit ? cost : 0
+            table.set(key, { count, expires_at: expiresAt })
+            return [{ count, reset_ms: expiresAt, allowed: cost <= limit, now_ms: now }]
         }
 
-        const count = (existing.count as number) + 1
-        table.set(key, { ...existing, count })
-        return [{ count, reset_ms: existing.expires_at as number }]
+        const current = existing.count as number
+        const allowed = current + cost <= limit
+        const count = allowed ? current + cost : current
+        if (allowed) table.set(key, { ...existing, count })
+        return [{ count, reset_ms: existing.expires_at as number, allowed, now_ms: now }]
     }
 
-    private tokenBucketUpsert(key: string, capacity: number, refillRate: number): Row[] {
+    private tokenBucketUpsert(key: string, capacity: number, refillRate: number, cost = 1): Row[] {
         const table = this.getTable('token_bucket')
         const now = Date.now()
         const existing = table.get(key)
 
         if (!existing) {
+            if (cost > capacity) {
+                return [
+                    {
+                        tokens: capacity,
+                        capacity,
+                        refill_rate: refillRate,
+                        last_refill: now,
+                        allowed: false,
+                    },
+                ]
+            }
             table.set(key, {
-                tokens: capacity - 1,
+                tokens: capacity - cost,
                 last_refill: now,
                 capacity,
                 refill_rate: refillRate,
             })
             return [
                 {
-                    tokens: capacity - 1,
+                    tokens: capacity - cost,
                     capacity,
                     refill_rate: refillRate,
                     last_refill: now,
@@ -378,10 +441,13 @@ export class MockPgDriver implements PgDriver {
         }
 
         const elapsed = (now - (existing.last_refill as number)) / 1000
-        const refilled = (existing.tokens as number) + elapsed * (existing.refill_rate as number)
+        const refilled = Math.min(
+            capacity,
+            (existing.tokens as number) + elapsed * (existing.refill_rate as number)
+        )
 
-        if (refilled >= 1) {
-            const consumed = this.tokenBucketConsume(key)
+        if (refilled >= cost) {
+            const consumed = this.tokenBucketConsume(key, cost)
             return [
                 {
                     ...consumed,
@@ -404,7 +470,7 @@ export class MockPgDriver implements PgDriver {
         ]
     }
 
-    private tokenBucketConsume(key: string): Row {
+    private tokenBucketConsume(key: string, cost = 1): Row {
         const table = this.getTable('token_bucket')
         const existing = table.get(key)!
         const now = Date.now()
@@ -413,37 +479,49 @@ export class MockPgDriver implements PgDriver {
             existing.capacity as number,
             (existing.tokens as number) + elapsed * (existing.refill_rate as number)
         )
-        const tokens = Math.max(0, refilled - 1)
+        const tokens = Math.max(0, refilled - cost)
 
         table.set(key, { ...existing, tokens, last_refill: now })
         return { tokens }
     }
 
-    private individualFixedWindowUpsert(key: string, windowMs: number): Row[] {
+    private individualFixedWindowUpsert(
+        key: string,
+        windowMs: number,
+        limit: number,
+        cost = 1
+    ): Row[] {
         const table = this.getTable('individual_fixed_window')
         const now = Date.now()
         const existing = table.get(key)
         const expired = existing && (existing.window_start as number) + windowMs <= now
 
         if (!existing || expired) {
-            const windowStart = expired ? now : now
-            table.set(key, { count: 1, window_start: windowStart, expires_at: now + windowMs })
+            const windowStart = now
+            const count = cost <= limit ? cost : 0
+            table.set(key, { count, window_start: windowStart, expires_at: now + windowMs })
             return [
                 {
-                    count: 1,
+                    count,
                     window_start: new Date(windowStart).toISOString(),
                     expires_at: new Date(now + windowMs).toISOString(),
+                    allowed: cost <= limit,
+                    now_ms: now,
                 },
             ]
         }
 
-        const count = (existing.count as number) + 1
-        table.set(key, { ...existing, count })
+        const current = existing.count as number
+        const allowed = current + cost <= limit
+        const count = allowed ? current + cost : current
+        if (allowed) table.set(key, { ...existing, count })
         return [
             {
                 count,
                 window_start: new Date(existing.window_start as number).toISOString(),
                 expires_at: new Date(existing.expires_at as number).toISOString(),
+                allowed,
+                now_ms: now,
             },
         ]
     }
