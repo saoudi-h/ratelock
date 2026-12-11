@@ -33,7 +33,7 @@ try {
 
 ## The three fallback policies
 
-The [`withFallback`](./with-fallback) policy decides what a failed check returns instead of throwing. You can pass it in the engine config or wrap a limiter yourself:
+The [`withFallback`](/docs/policies/with-fallback) policy decides what a failed check returns instead of throwing. You can pass it in the engine config or wrap a limiter yourself:
 
 ```typescript
 const limiter = await fixedWindow({
@@ -58,7 +58,7 @@ Two details worth knowing:
 
 ## Retrying is not free
 
-`check()` consumes quota on the backend. If the backend applied the check but the response was lost on the network, a retry counts the same identifier a second time. The [`withRetry`](./with-retry) policy retries every error by default, so restrict it to failures that happen before the backend could apply anything — connection refused, DNS, pool timeout — with `shouldRetry`:
+`check()` consumes quota on the backend. If the backend applied the check but the response was lost on the network, a retry counts the same identifier a second time. The [`withRetry`](/docs/policies/with-retry) policy retries every error by default, so restrict it to failures that happen before the backend could apply anything — connection refused, DNS, pool timeout — with `shouldRetry`:
 
 ```typescript
 retry: {
@@ -75,7 +75,7 @@ An error your predicate rejects is rethrown immediately, without consuming furth
 
 ## Circuit breaker errors
 
-With a [`withCircuitBreaker`](./with-circuit-breaker) policy, repeated failures open the breaker. While it is open, `check()` rejects with `CircuitBreakerOpenError` (a subclass of `RatelockError`) without calling the backend. Compose it with `fallback: 'deny'` if an open breaker should reject requests with a normal `429` instead of an exception in your handler.
+With a [`withCircuitBreaker`](/docs/policies/with-circuit-breaker) policy, repeated failures open the breaker. While it is open, `check()` rejects with `CircuitBreakerOpenError` (a subclass of `RatelockError`) without calling the backend. Compose it with `fallback: 'deny'` if an open breaker should reject requests with a normal `429` instead of an exception in your handler.
 
 ## Choosing a combination
 
