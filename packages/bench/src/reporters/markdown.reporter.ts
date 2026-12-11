@@ -17,7 +17,7 @@ function findMetric(metrics: BenchMetrics[], nameIncludes: string): BenchMetrics
 }
 
 function ratioOrZero(a: number, b: number): string {
-    if (b === 0) return '0x'
+    if (b === 0) return 'not measured'
     const r = a / b
     return `${r.toFixed(2)}x`
 }
