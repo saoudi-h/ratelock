@@ -1,6 +1,6 @@
 {
     "name": "@ratelock/core",
-    "version": "0.2.1",
+    "version": "0.3.0",
     "description": "Core RateLock rate limiting system",
     "keywords": [
         "bun",
